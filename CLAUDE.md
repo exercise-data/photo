@@ -78,7 +78,9 @@ PhotoArchive/
 │  └─ static/            # index.html, app.js, style.css
 ├─ tools/                # exiftool.exe, ffmpeg.exe (git에 올리지 않음, 설치 안내만)
 ├─ tests/
-│  ├─ fixtures/generated/ # 스크립트로 만든 가짜 샘플 (git에 올려도 되는 유일한 미디어)
+│  ├─ fixture_factory.py # 가짜 샘플 생성기 (테스트 때 개발 폴더 밖 임시 폴더에 생성, 기대 결과 포함)
+│  ├─ conftest.py        # generated_samples / private_samples 준비물
+│  ├─ fixtures/generated/ # 가짜 샘플을 저장소 안에 둬야 할 때만 사용 (git 허용 예외 폴더)
 │  ├─ fixtures_private/  # 박사님 실제 샘플 (gitignore, 없으면 해당 테스트 skip)
 │  └─ test_*.py
 ├─ requirements.txt

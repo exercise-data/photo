@@ -13,7 +13,7 @@
 **처음 나오는 개념**: 가상환경(venv), ExifTool, FFmpeg, Git 저장소, `.gitignore`, pre-commit hook
 
 - [x] 프로젝트 폴더 생성, `git init` (기본 브랜치 `main`)
-- [ ] GitHub 원격 저장소 연결: https://github.com/exercise-data/photo (첫 커밋·push는 박사님 확인 후)
+- [x] GitHub 원격 저장소 연결: https://github.com/exercise-data/photo (첫 push 완료)
   - 공개 저장소이므로 첫 push 전에 점검: 문서·코드에 실명·이메일·개인 경로 없음, 커밋 작성자 정보(user.name/email) 확인 (CLAUDE.md 2절 개인정보 보호)
 - [x] **GitHub 유출 방지 대책**
   - [x] `.gitignore`: `.venv/`, `tools/*.exe`, `__pycache__/`, 테스트 출력물, `*.db`, `*.log`, `.photoarchive/`
@@ -21,25 +21,30 @@
         예외는 프로그램으로 만든 가짜 샘플 폴더 `tests/fixtures/generated/`만 허용
   - [x] 개인 샘플은 `tests/fixtures_private/`(통째로 gitignore). 이 샘플이 필요한 테스트는 폴더가 없으면 건너뜀(skip)
   - [x] **pre-commit hook**(`.githooks/pre-commit`): 사진·동영상·사이드카·DB·로그·5MB 초과 파일이 커밋에 들어 있으면 커밋 거부
-  - [ ] 테스트 출력(테스트용 보관·백업 드라이브, DB, 썸네일, 로그)은 pytest 임시 폴더(개발 폴더 밖)에만 만들기 — Phase 1부터 테스트 작성 시 적용
+  - [x] 테스트 출력(테스트용 보관·백업 드라이브, DB, 썸네일, 로그)은 pytest 임시 폴더(개발 폴더 밖)에만 만들기 — 가짜 샘플부터 적용, 테스트로 확인
 - [x] Python 3.13.17 설치(winget, 기존 3.11과 공존), 가상환경 `.venv` 생성
 - [x] ExifTool 13.64 설치(winget, PATH) — `app/config.py`의 `find_tool`이 tools/ → PATH 순으로 찾음
 - [x] FFmpeg 9.1 설치(winget, PATH)
 - [x] `requirements.txt`: fastapi, uvicorn, pyexiftool, pillow, pillow-heif, pytest (버전 고정)
 - [x] 폴더 구조(CLAUDE.md 5절) 생성, `CLAUDE.md`·`docs/` 배치
-- [ ] 테스트 샘플 준비 (아래 목록)
+- [x] 테스트 샘플 준비 (아래 목록)
 
 **테스트 샘플 목록**
-- 공개 가능(`tests/fixtures/generated/`, 스크립트로 생성): EXIF 있는/없는 JPG, 같은 초 2장, 안드로이드·삼성 파일명 패턴,
-  회전(Orientation) 사진, 짧은 MP4(FFmpeg로 생성), 같은 파일 사본(중복), 사이드카 쌍
+- [x] 가짜 샘플 생성기 `tests/fixture_factory.py` (28개 항목, 각 항목의 기대 촬영일시·출처 포함):
+  EXIF 있는/없는 JPG, 같은 초 연사(서브초 있음/없음), 안드로이드·삼성·픽셀·스크린샷 파일명, 회전 사진,
+  MP4(UTC 기록/시간 없음), AVCHD 폴더 구조, 사이드카 쌍·짝 없는 사이드카, 중복 사본, 1985년 날짜, 한글·공백 경로,
+  0바이트 파일, 시스템 폴더, 지원하지 않는 형식
+  - pytest 실행 때마다 개발 폴더 밖 임시 폴더에 새로 만든다(저장소에 미디어 파일 없음).
+    직접 보려면 `python -m tests.fixture_factory <출력 폴더>`
 - 개인 샘플(`tests/fixtures_private/`, 박사님 사진 중 소량 복사, **열어 봐도 괜찮은 사진으로**):
-  - **삼성 스마트폰**: 사진 2~3장, 동영상 1개, 가능하면 모션포토 1장
-  - **소니 DSC-WX50**: 사진 2~3장, AVCHD 동영상 1개(`PRIVATE/AVCHD/...` 폴더 구조째), MP4 동영상 1개
-  - **예전 카메라**: 기억나는 기종별로 사진 1장, 동영상 1개
-  - HEIC 1개, RAW 1개(있으면)
+  - [x] **소니 DSC-WX50 사진 3장** (EXIF 촬영일시 있음, 시간대 정보 없음, 서브초 없음, GPS 없음 확인)
+  - [ ] **소니 DSC-WX50 동영상**: AVCHD 1개(`PRIVATE/AVCHD/...` 폴더 구조째), MP4 1개 — Phase 1 동영상 시간 검증에 필요
+  - [ ] **삼성 스마트폰**: 사진 2~3장, 동영상 1개, 가능하면 모션포토 1장
+  - [ ] **예전 카메라**: 기억나는 기종별로 사진 1장, 동영상 1개 (외장하드 도착 후)
+  - [ ] HEIC 1개, RAW 1개(있으면)
 
-**완료 조건**: `exiftool -ver`, `ffmpeg -version`, `pytest`(빈 테스트) 모두 정상 실행.
-사진 파일을 일부러 커밋하려 하면 pre-commit hook이 거부하는 것 확인.
+**완료 조건**: `exiftool -ver`, `ffmpeg -version`, `pytest` 모두 정상 실행. ✅ (테스트 10개 통과)
+사진 파일을 일부러 커밋하려 하면 pre-commit hook이 거부하는 것 확인. ✅
 
 ---
 
@@ -229,4 +234,5 @@
 | 2026-12-02 | - | PRD v1.1: 보유 기기 특성, AVCHD, 사이드카 이름 규칙, 기종 조사 보고서 반영. GitHub 저장소 지정 | |
 | 2026-12-02 | - | 공개 저장소 대비 개인정보 보호: PRD 작성자 실명 제거, CLAUDE.md에 개인정보 규칙 추가 | |
 | 2026-12-02 | - | PRD v1.2: 여러 보관 드라이브·통합 목록·통합 타임라인(B)·백업·점검·미연결 처리. Phase 6(백업·점검) 신설, 이후 Phase 번호 +1. GitHub 유출 방지 대책 Phase 0에 추가 | |
-| 2026-12-02 | 0 | Python 3.13·ExifTool·FFmpeg 설치, git·venv·requirements, .gitignore + pre-commit hook(가짜 사진으로 2중 차단 확인), 환경 테스트 4개 통과 | 남은 항목: 테스트 샘플, GitHub push |
+| 2026-12-02 | 0 | Python 3.13·ExifTool·FFmpeg 설치, git·venv·requirements, .gitignore + pre-commit hook(가짜 사진으로 2중 차단 확인), 환경 테스트 4개 통과 | |
+| 2026-12-02 | 0 | GitHub 첫 push, 가짜 샘플 생성기(28개 항목), WX50 사진 3장 확인, 테스트 10개 통과 → **Phase 0 완료** | 개인 샘플 중 동영상·삼성폰은 추후 추가 |
