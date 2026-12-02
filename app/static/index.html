@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PhotoArchive</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 16 16%22%3E%3Crect x=%221%22 y=%223%22 width=%2214%22 height=%2211%22 rx=%222%22 fill=%22%236aa8ff%22/%3E%3Ccircle cx=%228%22 cy=%228.5%22 r=%223%22 fill=%22%2316181c%22/%3E%3C/svg%3E">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header id="topbar">
+  <div class="brand">PhotoArchive</div>
+  <div id="drives" class="drives" aria-label="드라이브 연결 상태"></div>
+  <div class="filters">
+    <select id="f-type" title="종류">
+      <option value="">사진·동영상</option>
+      <option value="photo">사진만</option>
+      <option value="video">동영상만</option>
+    </select>
+    <select id="f-drive" title="보관 드라이브">
+      <option value="">모든 보관 드라이브</option>
+    </select>
+    <label class="check" title="파일 수정일로 추정했거나 날짜를 알 수 없는 항목">
+      <input type="checkbox" id="f-review"> 날짜 확인 필요만
+    </label>
+    <button id="f-order" type="button" title="정렬 바꾸기">오래된 순</button>
+  </div>
+  <div id="summary" class="summary"></div>
+  <div id="job" class="job"></div>
+</header>
+
+<div id="notice" class="notice" hidden></div>
+
+<main>
+  <nav id="months" class="months" aria-label="연·월로 이동"></nav>
+  <div id="scroller" class="scroller" tabindex="-1">
+    <div id="canvas" class="canvas"></div>
+    <div id="empty" class="empty" hidden></div>
+  </div>
+</main>
+
+<div id="lightbox" class="lightbox" hidden>
+  <div class="lb-bar">
+    <div id="lb-title" class="lb-title"></div>
+    <div class="lb-actions">
+      <button id="lb-explorer" type="button" title="Windows 탐색기에서 파일 위치 열기">탐색기에서 위치 열기</button>
+      <button id="lb-default" type="button" title="Windows 기본 프로그램으로 열기">기본 프로그램으로 열기</button>
+      <button id="lb-info-toggle" type="button" title="정보 (I)">정보</button>
+      <button id="lb-close" type="button" title="닫기 (Esc)">✕</button>
+    </div>
+  </div>
+  <div class="lb-body">
+    <div id="lb-stage" class="lb-stage"></div>
+    <aside id="lb-info" class="lb-info"></aside>
+  </div>
+  <button id="lb-prev" class="lb-nav prev" type="button" title="이전 (←)">‹</button>
+  <button id="lb-next" class="lb-nav next" type="button" title="다음 (→)">›</button>
+</div>
+
+<script src="app.js"></script>
+</body>
+</html>

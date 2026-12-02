@@ -13,11 +13,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from app.config import APP_DIR_NAME, app_data_dir
-from app.db import library_path, library_revision, now_iso, open_library
+from app.db import ensure_columns, library_path, library_revision, now_iso, open_library
 from app.drives import DriveInfo, find_drives
 
 CATALOG_FILE = "catalog.db"
-CATALOG_SCHEMA_VERSION = 1
+CATALOG_SCHEMA_VERSION = 2  # 2: 타임라인 정보 패널용 항목 추가 (Phase 4)
 
 CATALOG_DDL = """
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
@@ -45,14 +45,30 @@ CREATE TABLE IF NOT EXISTS files (
     camera_make  TEXT,
     camera_model TEXT,
     date_source  TEXT,
+    original_name TEXT,
+    width        INTEGER,
+    height       INTEGER,
+    duration_sec REAL,
+    date_notes   TEXT,
+    orientation  INTEGER,
     PRIMARY KEY (drive_id, rel_path)
 );
 CREATE INDEX IF NOT EXISTS idx_catalog_sha ON files(sha256);
 CREATE INDEX IF NOT EXISTS idx_catalog_size ON files(file_size);
-CREATE INDEX IF NOT EXISTS idx_catalog_taken ON files(taken_at);
+DROP INDEX IF EXISTS idx_catalog_taken;
+-- 타임라인 순서 그대로의 색인: 10만 장 중 어디로 건너뛰어도 전체를 다시 정렬하지 않는다
+CREATE INDEX IF NOT EXISTS idx_catalog_order ON files(taken_at, rel_path, drive_id);
 """
 
-FILE_FIELDS = ("drive_id", "rel_path", "sha256", "taken_at", "media_type", "file_size", "camera_make", "camera_model", "date_source")
+FILE_FIELDS = (
+    "drive_id", "rel_path", "sha256", "taken_at", "media_type", "file_size", "camera_make", "camera_model", "date_source",
+    "original_name", "width", "height", "duration_sec", "date_notes", "orientation",
+)
+# 예전 판 통합 목록에 없던 열 (열 때 자동으로 붙인다)
+CATALOG_ADDED_COLUMNS = {
+    "files": [("original_name", "TEXT"), ("width", "INTEGER"), ("height", "INTEGER"), ("duration_sec", "REAL"),
+              ("date_notes", "TEXT"), ("orientation", "INTEGER")],
+}
 DRIVE_FIELDS = ("drive_id", "role", "label", "seq", "created_at", "last_path", "last_seen_at")
 
 
@@ -78,7 +94,12 @@ class Catalog:
         self.conn.row_factory = sqlite3.Row
         self.conn.execute("PRAGMA journal_mode=WAL")
         self.conn.executescript(CATALOG_DDL)
-        self.conn.execute("INSERT OR IGNORE INTO meta VALUES ('schema_version', ?)", (str(CATALOG_SCHEMA_VERSION),))
+        ensure_columns(self.conn, CATALOG_ADDED_COLUMNS)
+        version = self._meta("schema_version")
+        if version is not None and int(version) < CATALOG_SCHEMA_VERSION:
+            # 예전 판: 새 항목을 채우려고 각 보관 드라이브가 다음에 연결될 때 library.db에서 다시 읽게 한다
+            self.conn.execute("UPDATE drive_sync SET revision = -1")
+        self.conn.execute("INSERT OR REPLACE INTO meta VALUES ('schema_version', ?)", (str(CATALOG_SCHEMA_VERSION),))
         self.conn.commit()
 
     def close(self) -> None:
@@ -157,9 +178,7 @@ class Catalog:
         row = self.conn.execute("SELECT revision FROM drive_sync WHERE drive_id=?", (drive_id,)).fetchone()
         if row and row[0] == rev:
             return False
-        rows = lib.execute(
-            "SELECT rel_path, sha256, taken_at, media_type, file_size, camera_make, camera_model, date_source FROM files"
-        ).fetchall()
+        rows = lib.execute(f"SELECT {', '.join(FILE_FIELDS[1:])} FROM files").fetchall()
         with self.conn:
             self.conn.execute("DELETE FROM files WHERE drive_id=?", (drive_id,))
             self.conn.executemany(
@@ -172,9 +191,16 @@ class Catalog:
     # ── 사본과 합치기 ──
 
     def merge_from(self, other_path: Path) -> None:
-        """다른 곳(드라이브)의 통합 목록 사본과 합친다. 드라이브별로 revision이 더 높은 쪽을 택한다."""
+        """다른 곳(드라이브)의 통합 목록 사본과 합친다. 드라이브별로 revision이 더 높은 쪽을 택한다.
+
+        사본이 예전 판이면 없는 항목은 비워 두고, 그 드라이브가 연결될 때 library.db에서 다시 읽게 한다.
+        """
         other = _open_readonly(other_path)
         try:
+            theirs = {r[0]: r[1] for r in other.execute("SELECT key, value FROM meta")}
+            stale = int(theirs.get("schema_version") or 1) < CATALOG_SCHEMA_VERSION
+            their_cols = {r[1] for r in other.execute("PRAGMA table_info(files)")}
+            select = ", ".join(c if c in their_cols else "NULL" for c in FILE_FIELDS)
             with self.conn:
                 for d in other.execute("SELECT * FROM drives"):
                     mine = self.conn.execute("SELECT last_seen_at FROM drives WHERE drive_id=?", (d["drive_id"],)).fetchone()
@@ -184,21 +210,19 @@ class Catalog:
                             [d[k] for k in DRIVE_FIELDS],
                         )
                 for s in other.execute("SELECT * FROM drive_sync"):
+                    revision = -1 if stale else s["revision"]
                     mine = self.conn.execute("SELECT revision FROM drive_sync WHERE drive_id=?", (s["drive_id"],)).fetchone()
-                    if mine is not None and mine[0] >= s["revision"]:
+                    if mine is not None and mine[0] >= revision:
                         continue
-                    rows = other.execute(
-                        f"SELECT {', '.join(FILE_FIELDS)} FROM files WHERE drive_id=?", (s["drive_id"],)
-                    ).fetchall()
+                    rows = other.execute(f"SELECT {select} FROM files WHERE drive_id=?", (s["drive_id"],)).fetchall()
                     self.conn.execute("DELETE FROM files WHERE drive_id=?", (s["drive_id"],))
                     self.conn.executemany(
                         f"INSERT INTO files ({', '.join(FILE_FIELDS)}) VALUES ({', '.join('?' for _ in FILE_FIELDS)})",
                         [tuple(r) for r in rows],
                     )
                     self.conn.execute(
-                        "INSERT OR REPLACE INTO drive_sync VALUES (?, ?, ?)", (s["drive_id"], s["revision"], s["synced_at"])
+                        "INSERT OR REPLACE INTO drive_sync VALUES (?, ?, ?)", (s["drive_id"], revision, s["synced_at"])
                     )
-                theirs = {r[0]: r[1] for r in other.execute("SELECT key, value FROM meta")}
                 if (theirs.get("active_set_at") or "") > (self._meta("active_set_at") or ""):
                     self.conn.execute("INSERT OR REPLACE INTO meta VALUES ('active_drive_id', ?)", (theirs["active_drive_id"],))
                     self.conn.execute("INSERT OR REPLACE INTO meta VALUES ('active_set_at', ?)", (theirs["active_set_at"],))

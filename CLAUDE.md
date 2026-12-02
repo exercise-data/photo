@@ -185,7 +185,8 @@ ffmpeg -version     # ffprobe도 함께 설치됨 (동영상 정보 보충)
 python -m app.scanner <원본폴더> [--report]          # 촬영일시 표 / 기종 조사 보고서 (읽기 전용)
 python -m app.drives register <경로> --label 보관1    # 드라이브 등록 (list / activate)
 python -m app.importer --src <원본폴더> [--dry-run]   # 가져오기 (--resume 이어하기)
-python -m app.thumbnails [--limit N]                 # 썸네일 만들기
+python -m app.thumbnails [--limit N]                 # 썸네일 만들기 (화면 실행 중에는 자동)
+python -m app.main [--no-browser] [--port 8765]      # 타임라인 화면 (Ctrl+C로 끄기)
 ```
 
 - 개발 폴더가 있는 E: 드라이브는 **exFAT**이다. git의 소유권 검사 때문에 `safe.directory`에 이 폴더를 등록해 두었다.

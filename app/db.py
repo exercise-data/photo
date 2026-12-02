@@ -91,7 +91,7 @@ LIBRARY_ADDED_COLUMNS = {
 }
 
 
-def _ensure_columns(conn: sqlite3.Connection, added: dict[str, list[tuple[str, str]]]) -> None:
+def ensure_columns(conn: sqlite3.Connection, added: dict[str, list[tuple[str, str]]]) -> None:
     for table, columns in added.items():
         existing = {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}
         for name, decl in columns:
@@ -102,7 +102,7 @@ def _ensure_columns(conn: sqlite3.Connection, added: dict[str, list[tuple[str, s
 def open_library(drive_root: Path, drive_id: str) -> sqlite3.Connection:
     conn = _connect(library_path(drive_root))
     conn.executescript(LIBRARY_DDL)
-    _ensure_columns(conn, LIBRARY_ADDED_COLUMNS)
+    ensure_columns(conn, LIBRARY_ADDED_COLUMNS)
     conn.execute("INSERT OR IGNORE INTO meta VALUES ('schema_version', ?)", (str(LIBRARY_SCHEMA_VERSION),))
     conn.execute("INSERT OR IGNORE INTO meta VALUES ('drive_id', ?)", (drive_id,))
     conn.execute("INSERT OR IGNORE INTO meta VALUES ('revision', '0')")
@@ -128,8 +128,13 @@ def add_file(conn: sqlite3.Connection, record: dict, sidecars: list[dict]) -> in
                 "INSERT INTO sidecars (file_id, rel_path, original_name, sha256, file_size) VALUES (?, ?, ?, ?, ?)",
                 (file_id, sc["rel_path"], sc["original_name"], sc["sha256"], sc["file_size"]),
             )
-        conn.execute("UPDATE meta SET value = CAST(value AS INTEGER) + 1 WHERE key='revision'")
+        bump_revision(conn)
     return file_id
+
+
+def bump_revision(conn: sqlite3.Connection) -> None:
+    """기록이 바뀌었음을 표시 (통합 목록이 다음 연결 때 다시 맞추도록). 호출하는 쪽의 트랜잭션 안에서 쓴다."""
+    conn.execute("UPDATE meta SET value = CAST(value AS INTEGER) + 1 WHERE key='revision'")
 
 
 def file_by_sha(conn: sqlite3.Connection, sha256: str) -> sqlite3.Row | None:

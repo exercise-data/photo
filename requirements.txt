@@ -8,5 +8,6 @@ pillow==13.0.0
 pillow-heif==1.9.0
 # 시간대 자료 (Windows에는 내장 시간대 DB가 없어 zoneinfo가 이 패키지를 사용)
 tzdata==2026.6
-# 테스트
+# 테스트 (httpx: FastAPI 테스트용 가짜 브라우저 TestClient가 사용)
 pytest==9.2.0
+httpx==0.29.0

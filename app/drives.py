@@ -69,6 +69,8 @@ def drive_roots() -> list[Path]:
     import ctypes
 
     k32 = ctypes.windll.kernel32
+    # 빈 카드 리더 등을 확인할 때 "디스크를 넣으세요" 창이 뜨지 않게 (SEM_FAILCRITICALERRORS | SEM_NOOPENFILEERRORBOX)
+    k32.SetErrorMode(0x0001 | 0x8000)
     mask = k32.GetLogicalDrives()
     roots = []
     for i, letter in enumerate(string.ascii_uppercase):

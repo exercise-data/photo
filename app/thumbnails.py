@@ -30,8 +30,8 @@ import pillow_heif
 from PIL import Image, ImageOps
 
 from app.config import APP_DIR_NAME, THUMB_LONG_SIDE, THUMB_QUALITY, app_data_dir, find_tool
-from app.db import open_library
-from app.drives import DriveInfo
+from app.db import bump_revision, open_library
+from app.drives import DriveInfo, drive_file
 
 pillow_heif.register_heif_opener()
 
@@ -101,11 +101,11 @@ def _normalize_mode(img: Image.Image) -> Image.Image:
     return img.convert("RGB") if img.mode != "RGB" else img
 
 
-def video_frame(src: Path) -> Image.Image:
+def video_frame(src: Path, long_side: int = THUMB_LONG_SIDE) -> Image.Image:
     ffmpeg = find_tool("ffmpeg")
     if ffmpeg is None:
         raise ThumbnailError("FFmpeg을 찾을 수 없습니다")
-    scale = f"scale={THUMB_LONG_SIDE}:{THUMB_LONG_SIDE}:force_original_aspect_ratio=decrease"
+    scale = f"scale={long_side}:{long_side}:force_original_aspect_ratio=decrease"
     last_err = ""
     for seek in ("1", "0"):  # 1초 지점, 영상이 1초보다 짧으면 첫 장면
         result = subprocess.run(
@@ -171,9 +171,9 @@ class ThumbnailMaker:
                 return data
         raise ThumbnailError("RAW 파일 안에 미리보기 그림이 없음")
 
-    def load(self, src: Path, media_type: str, orientation: int | None = None) -> Image.Image:
+    def load(self, src: Path, media_type: str, orientation: int | None = None, long_side: int = THUMB_LONG_SIDE) -> Image.Image:
         if media_type == "video":
-            return video_frame(src)  # FFmpeg이 동영상 회전 정보를 자동 반영
+            return video_frame(src, long_side)  # FFmpeg이 동영상 회전 정보를 자동 반영
         if media_type == "raw":
             img = Image.open(BytesIO(self._raw_preview(src)))
             if img.getexif().get(0x0112):  # 미리보기에 자체 회전 정보가 있으면 그것을
@@ -181,15 +181,17 @@ class ThumbnailMaker:
             return apply_orientation(img, orientation)  # 없으면 RAW의 회전 정보를
         img = Image.open(src)
         if img.format == "JPEG":
-            img.draft("RGB", (THUMB_LONG_SIDE * 2, THUMB_LONG_SIDE * 2))  # 큰 JPEG을 작게 풀어서 빠르게
+            img.draft("RGB", (long_side * 2, long_side * 2))  # 큰 JPEG을 작게 풀어서 빠르게
         return ImageOps.exif_transpose(img)
 
-    def make(self, src: Path, media_type: str, dest: Path, orientation: int | None = None) -> tuple[int, int]:
-        """썸네일을 만들어 dest(.webp)에 저장하고 크기를 돌려준다."""
+    def make(
+        self, src: Path, media_type: str, dest: Path, orientation: int | None = None, long_side: int = THUMB_LONG_SIDE
+    ) -> tuple[int, int]:
+        """긴 변 long_side 이하로 줄인 그림을 dest(.webp)에 저장하고 크기를 돌려준다."""
         try:
-            img = self.load(src, media_type, orientation)
+            img = self.load(src, media_type, orientation, long_side)
             img = _normalize_mode(img)
-            img.thumbnail((THUMB_LONG_SIDE, THUMB_LONG_SIDE), Image.Resampling.LANCZOS)  # 작은 그림은 키우지 않음
+            img.thumbnail((long_side, long_side), Image.Resampling.LANCZOS)  # 작은 그림은 키우지 않음
         except ThumbnailError:
             raise
         except Exception as e:  # 깨진 파일, 지원하지 않는 형식 등
@@ -227,7 +229,7 @@ def generate_for_drive(drive: DriveInfo, limit: int | None = None, progress=None
         report.remaining = len(rows) - len(todo)
         with ThumbnailMaker() as maker:
             for n, row in enumerate(todo, 1):
-                if should_stop and should_stop():
+                if (should_stop and should_stop()) or not drive_file(drive.root).is_file():  # 중지 요청 또는 드라이브 분리
                     report.interrupted = True
                     report.remaining += len(todo) - n + 1
                     break
@@ -261,6 +263,8 @@ def _make_one(maker: ThumbnailMaker, drive: DriveInfo, lib: sqlite3.Connection, 
     with lib:
         sets = ", ".join(f"{k}=?" for k in updates)
         lib.execute(f"UPDATE files SET {sets} WHERE id=?", [*updates.values(), row["id"]])
+        if updates.keys() & {"width", "height", "duration_sec"}:
+            bump_revision(lib)  # 통합 목록(타임라인 정보)도 다시 맞추도록
 
 
 def sync_pc_cache(drive: DriveInfo, lib: sqlite3.Connection) -> int:
