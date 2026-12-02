@@ -10,8 +10,15 @@
 <body>
 <header id="topbar">
   <div class="brand">PhotoArchive</div>
+  <nav id="tabs" class="tabs" aria-label="화면">
+    <a href="#/" data-view="timeline">타임라인</a>
+    <a href="#/import" data-view="import">가져오기</a>
+    <a href="#/drives" data-view="drives">드라이브</a>
+    <a href="#/settings" data-view="settings">설정</a>
+    <a href="#/help" data-view="help">도움말</a>
+  </nav>
   <div id="drives" class="drives" aria-label="드라이브 연결 상태"></div>
-  <div class="filters">
+  <div id="filters" class="filters">
     <select id="f-type" title="종류">
       <option value="">사진·동영상</option>
       <option value="photo">사진만</option>
@@ -30,14 +37,21 @@
 </header>
 
 <div id="notice" class="notice" hidden></div>
+<div id="banners" class="banners"></div>
 
-<main>
-  <nav id="months" class="months" aria-label="연·월로 이동"></nav>
-  <div id="scroller" class="scroller" tabindex="-1">
-    <div id="canvas" class="canvas"></div>
-    <div id="empty" class="empty" hidden></div>
-  </div>
-</main>
+<div id="views" class="views">
+  <main id="view-timeline">
+    <nav id="months" class="months" aria-label="연·월로 이동"></nav>
+    <div id="scroller" class="scroller" tabindex="-1">
+      <div id="canvas" class="canvas"></div>
+      <div id="empty" class="empty" hidden></div>
+    </div>
+  </main>
+  <section id="view-import" class="page" hidden></section>
+  <section id="view-drives" class="page" hidden></section>
+  <section id="view-settings" class="page" hidden></section>
+  <section id="view-help" class="page" hidden></section>
+</div>
 
 <div id="lightbox" class="lightbox" hidden>
   <div class="lb-bar">
@@ -58,5 +72,6 @@
 </div>
 
 <script src="app.js"></script>
+<script src="screens.js"></script>
 </body>
 </html>

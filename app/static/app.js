@@ -73,11 +73,20 @@ async function getJSON(url) {
   if (!r.ok) throw new Error(body.detail || r.statusText);
   return body;
 }
-async function post(url) {
-  const r = await fetch(url, { method: "POST", headers: { "X-PhotoArchive": "1" } });
+async function post(url, data = {}) {
+  const r = await fetch(url, {
+    method: "POST",
+    headers: { "X-PhotoArchive": "1", "Content-Type": "application/json" },
+    body: JSON.stringify(data),
+  });
   const body = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(body.detail || r.statusText);
+  if (!r.ok) throw new Error(errorText(body.detail) || r.statusText);
   return body;
+}
+// 서버 오류 설명: 문자열이거나, 입력 검사 실패면 목록
+function errorText(detail) {
+  if (Array.isArray(detail)) return detail.map((d) => d.msg).join(", ");
+  return detail;
 }
 
 let toastTimer = null;
@@ -309,8 +318,9 @@ function showEmpty() {
   e.innerHTML = filtered
     ? "조건에 맞는 항목이 없습니다."
     : hasStorage
-      ? "아직 가져온 사진·동영상이 없습니다.<br>가져오기: <code>python -m app.importer --src &lt;원본 폴더&gt;</code>"
-      : "등록된 보관 드라이브가 없습니다.<br>등록: <code>python -m app.drives register &lt;경로&gt; --label 보관1</code>";
+      ? '아직 가져온 사진·동영상이 없습니다.<a class="btn primary" href="#/import">사진·동영상 가져오기</a>'
+      : '등록된 보관 드라이브가 없습니다.<br>사진을 정리해 넣을 외장하드를 먼저 등록하세요.'
+        + '<a class="btn primary" href="#/drives">보관 드라이브 등록하기</a>';
 }
 
 // ── 연·월 탐색 막대 ─────────────────────────────────────
@@ -391,17 +401,10 @@ function applyStatus(st) {
   sel.value = S.drive;
   sel.hidden = storages.length < 2;
 
-  const missingTools = Object.entries(st.tools).filter(([, ok]) => !ok).map(([name]) => name);
-  const n = $("notice");
-  if (missingTools.length) {
-    n.textContent = `${missingTools.join(", ")}이(가) 설치되어 있지 않아 일부 기능(촬영일시 읽기·동영상 썸네일)이 동작하지 않습니다. tools/README.md의 안내에 따라 설치해 주세요.`;
-    n.hidden = false;
-  } else if (!n.dataset.toast) {
-    n.hidden = true;
-  }
-
   const t = st.thumbs;
-  $("job").textContent = t.running && t.total ? `썸네일 만드는 중 (${t.drive}) ${fmtNum(t.done)}/${fmtNum(t.total)}` : "";
+  $("job").textContent = jobText(st.task)
+    || (t.running && t.total ? `썸네일 만드는 중 (${t.drive}) ${fmtNum(t.done)}/${fmtNum(t.total)}` : "");
+  onStatus(st);  // screens.js: 알림 막대·화면 갱신
 
   if (S.version !== null && st.version !== S.version) {
     S.version = st.version;
@@ -609,6 +612,7 @@ function bindUI() {
 async function init() {
   bindUI();
   try {
+    await initScreens();  // screens.js: 설정(기본 정렬)·화면 전환
     applyStatus(await getJSON("/api/status"));
     await loadDays();
   } catch (e) {
@@ -617,4 +621,4 @@ async function init() {
   setTimeout(poll, POLL_MS);
 }
 
-init();
+document.addEventListener("DOMContentLoaded", init);  // screens.js까지 읽은 뒤 시작

@@ -10,9 +10,9 @@ from __future__ import annotations
 
 import os
 import re
-import sqlite3
 import subprocess
 import threading
+import time
 import traceback
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -23,9 +23,11 @@ from fastapi.staticfiles import StaticFiles
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from app import __version__
-from app.catalog import connect, pc_catalog_path
+from app.api_manage import add_manage_routes
+from app.catalog import connect, read_catalog
 from app.config import app_data_dir, find_tool
 from app.drives import DriveInfo, find_drives
+from app.tasks import TaskRunner
 from app.thumbnails import ThumbnailError, ThumbnailMaker, drive_thumb_path, generate_for_drive, pc_thumb_path
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -68,46 +70,79 @@ class AppState:
 
     def __init__(self, extra_paths: list[Path] | tuple = ()):
         self.extra_paths = [Path(p) for p in extra_paths]
-        self.lock = threading.Lock()  # 통합 목록 쓰기(다시 맞추기)는 한 번에 하나만
+        # 통합 목록·드라이브 사본 쓰기는 한 번에 하나만. 가져오기 작업은 끝날 때까지 이 잠금을 쥐고 있다.
+        self.lock = threading.Lock()
         self.convert_lock = threading.Lock()
         self.drives: dict[str, DriveInfo] = {}
         self.known_paths: list[Path] = []
         self.version = 0  # 목록이 바뀔 때마다 1씩 → 화면이 다시 불러온다
         self.thumbs = {"running": False, "drive": None, "done": 0, "total": 0, "failed": 0}
         self.stop = threading.Event()
-        self._worker: threading.Thread | None = None
+        self._thumb_lock = threading.Lock()
+        self._thumb_running = False
+        self._thumb_again = False
 
     # 드라이브 찾기 + 통합 목록 맞추기 (연결된 드라이브에 사본 저장)
-    def refresh(self) -> None:
-        with self.lock:
-            session = connect(self.extra_paths)
-            try:
-                self.drives = {d.drive_id: d for d in session.drives}
-                self.known_paths = session.catalog.known_paths()
-            finally:
-                session.catalog.close()
-            self.version += 1
+    def refresh(self, blocking: bool = True) -> bool:
+        """blocking=False면 다른 작업이 통합 목록을 쓰는 중일 때 기다리지 않고 False."""
+        if not self.lock.acquire(blocking=blocking):
+            return False
+        try:
+            self.refresh_locked()
+        finally:
+            self.lock.release()
+        return True
+
+    def refresh_locked(self) -> None:
+        """이미 self.lock을 쥔 상태에서 부른다."""
+        session = connect(self.extra_paths)
+        try:
+            self.drives = {d.drive_id: d for d in session.drives}
+            self.known_paths = session.catalog.known_paths()
+        finally:
+            session.catalog.close()
+        self.version += 1
 
     def check_drives(self) -> bool:
-        """드라이브를 꽂거나 뺐는지 가볍게 확인하고, 바뀌었으면 목록을 다시 맞춘다."""
-        now = {d.drive_id for d in find_drives([*self.known_paths, *self.extra_paths])}
-        if now == set(self.drives):
+        """드라이브를 꽂거나 뺐는지 가볍게 확인하고, 바뀌었으면 목록을 다시 맞춘다. 가져오기 중에는 건너뜀."""
+        if self.lock.locked():
             return False
-        self.refresh()
+        now = {d.drive_id for d in find_drives([*self.known_paths, *self.extra_paths])}
+        if now == set(self.drives) or not self.refresh(blocking=False):
+            return False
         self.start_thumbnails()
         return True
 
     def storage_drives(self) -> list[DriveInfo]:
         return [d for d in self.drives.values() if d.role == "storage"]
 
-    # 썸네일 만들기 (뒤에서, PRD F6.4)
+    # 썸네일 만들기 (뒤에서, PRD F6.4). 도는 중에 다시 요청되면(새로 가져옴 등) 한 번 더 돈다.
     def start_thumbnails(self) -> None:
-        if self._worker is not None and self._worker.is_alive():
-            return
-        self._worker = threading.Thread(target=self.run_thumbnails, name="thumbnails", daemon=True)
-        self._worker.start()
+        with self._thumb_lock:
+            if self._thumb_running:
+                self._thumb_again = True
+                return
+            self._thumb_running = True
+        threading.Thread(target=self._thumb_loop, name="thumbnails", daemon=True).start()
+
+    def _thumb_loop(self) -> None:
+        while True:
+            self.run_thumbnails()
+            with self._thumb_lock:
+                if self._thumb_again and not self.stop.is_set():
+                    self._thumb_again = False
+                    continue
+                self._thumb_running = False
+                return
+
+    def wait_thumbnails(self, timeout: float = 60) -> None:
+        """(테스트용) 썸네일 작업이 끝날 때까지 기다린다."""
+        end = time.time() + timeout
+        while self._thumb_running and time.time() < end:
+            time.sleep(0.05)
 
     def run_thumbnails(self) -> None:
+        """연결된 보관 드라이브를 한 바퀴 돌며 아직 없는 썸네일을 만든다."""
         changed = False
         self.thumbs["failed"] = 0
         try:
@@ -131,12 +166,6 @@ class AppState:
 
 
 # ── 통합 목록 읽기 ───────────────────────────────────────
-
-
-def _read_catalog() -> sqlite3.Connection:
-    conn = sqlite3.connect(pc_catalog_path(), timeout=10)
-    conn.row_factory = sqlite3.Row
-    return conn
 
 
 def _filters(type_: str | None, review: bool, drive: str | None, extra: str | None = None) -> tuple[str, list]:
@@ -166,6 +195,7 @@ def _check_sha(sha: str) -> str:
 def create_app(extra_paths: list[Path] | tuple = (), background: bool = True) -> FastAPI:
     """background=False(테스트)면 시작할 때 썸네일 작업을 돌리지 않는다."""
     state = AppState(extra_paths)
+    runner = TaskRunner()
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
@@ -174,9 +204,13 @@ def create_app(extra_paths: list[Path] | tuple = (), background: bool = True) ->
             state.start_thumbnails()
         yield
         state.stop.set()
+        runner.cancel()  # 가져오기 중이면 파일 사이에서 안전하게 멈춤 (이어하기 가능)
+        if runner.thread is not None:
+            runner.thread.join(timeout=30)  # 지금 복사 중인 파일까지 마무리할 시간
 
     app = FastAPI(title="PhotoArchive", version=__version__, lifespan=lifespan, docs_url=None, redoc_url=None)
     app.state.photo = state
+    app.state.runner = runner
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost"])
 
     @app.middleware("http")
@@ -187,7 +221,7 @@ def create_app(extra_paths: list[Path] | tuple = (), background: bool = True) ->
 
     def locate(sha: str) -> dict:
         """sha256으로 항목을 찾는다. 같은 파일이 여러 드라이브에 있으면 연결된 쪽을 쓴다."""
-        conn = _read_catalog()
+        conn = read_catalog()
         try:
             rows = conn.execute(
                 "SELECT f.*, COALESCE(d.label, substr(f.drive_id, 1, 8)) AS drive_label "
@@ -220,7 +254,7 @@ def create_app(extra_paths: list[Path] | tuple = (), background: bool = True) ->
         """날짜별 개수 (화면 배치·연/월 탐색 막대용). 날짜를 모르는 항목은 day=null로 맨 끝."""
         where, args = _filters(type, review, drive)
         direction = "DESC" if order == "desc" else ""
-        conn = _read_catalog()
+        conn = read_catalog()
         try:
             rows = conn.execute(
                 f"SELECT substr(taken_at, 1, 10) AS day, COUNT(*) AS n FROM files{where} "
@@ -238,7 +272,7 @@ def create_app(extra_paths: list[Path] | tuple = (), background: bool = True) ->
               drive: str | None = None):
         dated, args = _filters(type, review, drive, "taken_at IS NOT NULL")
         undated, _ = _filters(type, review, drive, "taken_at IS NULL")
-        conn = _read_catalog()
+        conn = read_catalog()
         try:
             rows = conn.execute(
                 f"SELECT {ITEM_COLUMNS} FROM files{dated} {ORDER_SQL[order]} LIMIT ? OFFSET ?", [*args, limit, offset]
@@ -273,7 +307,7 @@ def create_app(extra_paths: list[Path] | tuple = (), background: bool = True) ->
     def status():
         """드라이브 연결 상태(꽂거나 빼면 자동 반영), 썸네일 작업 진행, 외부 도구 설치 여부."""
         state.check_drives()
-        conn = _read_catalog()
+        conn = read_catalog()
         try:
             drives = [dict(r) for r in conn.execute("SELECT * FROM drives ORDER BY role DESC, seq, label")]
             counts = dict(conn.execute("SELECT drive_id, COUNT(*) FROM files GROUP BY drive_id").fetchall())
@@ -287,11 +321,13 @@ def create_app(extra_paths: list[Path] | tuple = (), background: bool = True) ->
                         "active": active is not None and d["drive_id"] == active[0]} for d in drives],
             "thumbs": dict(state.thumbs),
             "tools": {name: find_tool(name) is not None for name in ("exiftool", "ffmpeg")},
+            "task": runner.task.to_dict() if runner.task else None,
         }
 
     @app.post("/api/refresh")
     def refresh():
-        state.refresh()
+        if not state.refresh(blocking=False):
+            raise HTTPException(409, "가져오기 등 다른 작업 중입니다. 끝난 뒤에 다시 찾습니다")
         state.start_thumbnails()
         return {"version": state.version}
 
@@ -347,5 +383,6 @@ def create_app(extra_paths: list[Path] | tuple = (), background: bool = True) ->
         open_default(need_file(locate(sha)))
         return {"ok": True}
 
+    add_manage_routes(app, state, runner)
     app.mount("/", StaticFiles(directory=STATIC_DIR, html=True), name="static")
     return app

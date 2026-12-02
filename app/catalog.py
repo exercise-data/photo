@@ -80,6 +80,13 @@ def drive_catalog_path(drive_root: Path) -> Path:
     return Path(drive_root) / APP_DIR_NAME / CATALOG_FILE
 
 
+def read_catalog() -> sqlite3.Connection:
+    """PC 통합 목록을 읽기용으로 연다 (화면 요청마다 새로 열고 닫는다)."""
+    conn = sqlite3.connect(pc_catalog_path(), timeout=10)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
 def _open_readonly(path: Path) -> sqlite3.Connection:
     conn = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)
     conn.row_factory = sqlite3.Row

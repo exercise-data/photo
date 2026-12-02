@@ -149,7 +149,7 @@ CREATE TABLE IF NOT EXISTS import_jobs (
     id            INTEGER PRIMARY KEY,
     created_at    TEXT NOT NULL,
     finished_at   TEXT,
-    status        TEXT NOT NULL,      -- running / interrupted / stopped_no_space / done
+    status        TEXT NOT NULL,      -- running / interrupted / stopped_no_space / source_missing / done / discarded
     source_roots  TEXT NOT NULL,      -- JSON 목록
     source_label  TEXT,
     scan_notes    TEXT,               -- 탐색 단계에서 건너뛴 파일·짝 없는 사이드카 (JSON)
@@ -230,7 +230,9 @@ def get_job(conn: sqlite3.Connection, job_id: int) -> sqlite3.Row | None:
 
 
 def unfinished_jobs(conn: sqlite3.Connection) -> list[sqlite3.Row]:
-    return conn.execute("SELECT * FROM import_jobs WHERE status != 'done' ORDER BY id DESC").fetchall()
+    return conn.execute(
+        "SELECT * FROM import_jobs WHERE status NOT IN ('done', 'discarded') ORDER BY id DESC"
+    ).fetchall()
 
 
 def pending_items(conn: sqlite3.Connection, job_id: int) -> list[sqlite3.Row]:

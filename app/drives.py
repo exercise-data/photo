@@ -81,20 +81,26 @@ def drive_roots() -> list[Path]:
     return roots
 
 
-def get_filesystem(path: Path) -> str | None:
-    """경로가 있는 드라이브의 파일 시스템 이름 (NTFS, exFAT, FAT32 …). 모르면 None."""
+def volume_info(path: Path) -> tuple[str | None, str | None]:
+    """경로가 있는 드라이브의 (볼륨 이름, 파일 시스템 이름). 예: ("내 외장하드", "NTFS"). 모르면 None."""
     if sys.platform != "win32":
-        return None
+        return None, None
     import ctypes
 
     k32 = ctypes.windll.kernel32
     vol = ctypes.create_unicode_buffer(261)
     if not k32.GetVolumePathNameW(str(path), vol, 261):
-        return None
+        return None, None
+    name = ctypes.create_unicode_buffer(261)
     fs = ctypes.create_unicode_buffer(261)
-    if not k32.GetVolumeInformationW(vol.value, None, 0, None, None, None, fs, 261):
-        return None
-    return fs.value or None
+    if not k32.GetVolumeInformationW(vol.value, name, 261, None, None, None, fs, 261):
+        return None, None
+    return name.value or None, fs.value or None
+
+
+def get_filesystem(path: Path) -> str | None:
+    """경로가 있는 드라이브의 파일 시스템 이름 (NTFS, exFAT, FAT32 …). 모르면 None."""
+    return volume_info(path)[1]
 
 
 def free_space(path: Path) -> int:
@@ -202,6 +208,40 @@ def check_registration(root: Path, role: str) -> RegistrationCheck:
     return RegistrationCheck(errors, warnings)
 
 
+LABEL_FORBIDDEN = set(r'\/:*?"<>|')
+
+
+def label_problem(label: str, taken: list[str]) -> str | None:
+    """드라이브 이름 검사. 백업 폴더 이름에도 쓰이므로 파일 이름에 못 쓰는 글자는 안 된다. 문제 없으면 None."""
+    label = label.strip()
+    if not label:
+        return "이름을 입력하세요"
+    if len(label) > 30:
+        return "이름은 30자 이하로 해 주세요"
+    if any(c in LABEL_FORBIDDEN for c in label) or label.endswith("."):
+        return r'이름에 \ / : * ? " < > | 는 쓸 수 없습니다'
+    if label.lower() in (t.lower() for t in taken):
+        return f"'{label}'은(는) 이미 다른 드라이브의 이름입니다"
+    return None
+
+
+def _write_drive_file(root: Path, info: DriveInfo) -> None:
+    app_dir = Path(root) / APP_DIR_NAME
+    tmp = app_dir / (DRIVE_FILE + ".partial")
+    tmp.write_text(json.dumps(info.to_json(), ensure_ascii=False, indent=2), encoding="utf-8")
+    os.replace(tmp, drive_file(root))
+
+
+def rename_drive(root: Path, label: str) -> DriveInfo:
+    """연결된 드라이브의 신분증 이름만 바꾼다 (drive_id·역할은 그대로)."""
+    info = read_drive(root)
+    if info is None:
+        raise DriveError(f"등록된 드라이브가 아닙니다: {root}")
+    info.label = label.strip()
+    _write_drive_file(root, info)
+    return info
+
+
 def register_drive(root: Path, role: str, label: str, seq: int = 0, accept_warnings: bool = False) -> DriveInfo:
     """신분증을 만들어 드라이브를 등록한다. 검사 오류가 있거나 경고를 수락하지 않으면 DriveError."""
     root = Path(root)
@@ -218,9 +258,7 @@ def register_drive(root: Path, role: str, label: str, seq: int = 0, accept_warni
     app_dir = root / APP_DIR_NAME
     app_dir.mkdir(exist_ok=True)
     _set_hidden(app_dir)
-    tmp = app_dir / (DRIVE_FILE + ".partial")
-    tmp.write_text(json.dumps(info.to_json(), ensure_ascii=False, indent=2), encoding="utf-8")
-    os.replace(tmp, drive_file(root))
+    _write_drive_file(root, info)
     return info
 
 

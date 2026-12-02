@@ -10,6 +10,10 @@
     python -m app.importer --src <원본 폴더> [--src …] [--label 출처이름] --dry-run   미리보기
     python -m app.importer --src <원본 폴더> [--label 출처이름]                       가져오기
     python -m app.importer --resume [--job 번호]                                       이어하기
+
+진행 알림 progress(단계, 처리한 수, 전체 수, 파일 이름, 크기, 전체 크기):
+    단계: analyze(파일 정보 읽기) / check(미리보기 중복 확인) / copy(복사)
+    copy 단계는 시작할 때 한 번 progress("copy", 0, 전체 수, total_bytes=전체 크기)를 보낸다.
 """
 
 from __future__ import annotations
@@ -21,14 +25,13 @@ import os
 import sys
 from collections import Counter
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from app.catalog import Session, connect
 from app.config import (
     APP_DIR_NAME,
     DEFAULT_TIMEZONE,
-    LOW_SPACE_WARNING_BYTES,
     SPACE_MARGIN_BYTES,
     UNKNOWN_DATE_DIR,
     app_data_dir,
@@ -50,6 +53,7 @@ from app.db import (
 )
 from app.drives import free_space, get_filesystem, paths_overlap
 from app.scanner import analyze_folder
+from app.settings import load as load_settings
 
 CHUNK = 1024 * 1024  # 1MB씩 읽기 (CLAUDE.md 8절)
 FAT32_MAX_FILE = 4 * 1024**3 - 1
@@ -193,15 +197,31 @@ def _sidecar_plan(plan: dict) -> tuple[list[str], list[str]]:
 # ── 계획 세우기 (탐색 + 촬영일시) ─────────────────────────
 
 
-def plan_sources(sources: list[Path], tz_name: str, progress=None) -> tuple[list[dict], dict]:
+def shift_text(minutes: int) -> str:
+    sign = "+" if minutes > 0 else "-"
+    h, m = divmod(abs(minutes), 60)
+    return f"{sign}{h}시간" + (f" {m}분" if m else "")
+
+
+def plan_sources(sources: list[Path], tz_name: str, progress=None, shift_minutes: int = 0) -> tuple[list[dict], dict]:
+    """원본 폴더들을 탐색·분석해 파일별 계획을 만든다.
+
+    shift_minutes: 카메라 시계가 틀렸을 때 이 원본들의 촬영일시를 그만큼 보정 (PRD F3.4). 날짜 미확인은 그대로.
+    """
     items: list[dict] = []
     notes = {"errors": [], "orphan_sidecars": []}
+    shift = timedelta(minutes=shift_minutes)
     for src in sources:
-        scan, analyzed = analyze_folder(src, tz_name, progress=progress)
+        step = (lambda done, total, _src=src: progress("analyze", done, total, _src.name)) if progress else None
+        scan, analyzed = analyze_folder(src, tz_name, progress=step)
         notes["errors"] += [[str(p), why] for p, why in scan.errors]
         notes["orphan_sidecars"] += [str(p) for p in scan.orphan_sidecars]
         for a in analyzed:
             d, info, m = a.date, a.info, a.media
+            if shift and d.taken_at is not None:
+                d.taken_at += shift
+                d.taken_at_utc = d.taken_at_utc + shift if d.taken_at_utc else None
+                d.notes.append(f"시간 보정 {shift_text(shift_minutes)} 적용 (카메라 시계 오차)")
             items.append({
                 "source_root": src, "source_path": m.path, "size": m.size, "mtime": m.mtime,
                 "plan": {
@@ -230,14 +250,14 @@ def _check_sources(session: Session, sources: list[Path]) -> None:
 def _no_storage_message(session: Session) -> str:
     label = session.active_label()
     if label:
-        return f"보관 드라이브 '{label}'이(가) 연결되어 있지 않습니다. 연결한 뒤 다시 실행하세요"
-    return "등록된 보관 드라이브가 없습니다. 먼저 python -m app.drives register 로 등록하세요"
+        return f"현재 사용 중인 보관 드라이브 '{label}'이(가) 연결되어 있지 않습니다. 연결한 뒤 다시 시도하세요"
+    return "등록된 보관 드라이브가 없습니다. 먼저 '드라이브' 화면에서 보관 드라이브를 등록하세요"
 
 
 # ── 미리보기 ────────────────────────────────────────────
 
 
-def _preview(session: Session, items: list[dict], notes: dict) -> ImportReport:
+def _preview(session: Session, items: list[dict], notes: dict, progress=None) -> ImportReport:
     storage = session.active_storage()
     root = storage.root if storage else None
     report = ImportReport(True, "preview", session.active_label(), root, total=len(items))
@@ -247,8 +267,10 @@ def _preview(session: Session, items: list[dict], notes: dict) -> ImportReport:
     reserved: set[str] = set()
     by_size: dict[int, list[list]] = {}  # 이번 가져오기 안의 같은 크기 파일들 [경로, 해시 또는 None]
 
-    for it in items:
+    for n, it in enumerate(items, 1):
         src, size, plan = Path(it["source_path"]), it["size"], it["plan"]
+        if progress:
+            progress("check", n, len(items), src.name, size)
         sha = None
         if session.catalog.has_size(size) or size in by_size:
             sha = sha256_file(src)
@@ -284,7 +306,7 @@ def _preview(session: Session, items: list[dict], notes: dict) -> ImportReport:
         free = free_space(root)
         if report.new_bytes + SPACE_MARGIN_BYTES > free:
             report.warnings.append(f"공간 부족: 필요 {_gb(report.new_bytes)}, 남은 공간 {_gb(free)}")
-        elif free - report.new_bytes < LOW_SPACE_WARNING_BYTES:
+        elif free - report.new_bytes < load_settings().low_space_bytes:
             report.warnings.append(f"가져온 뒤 남은 공간이 {_gb(free - report.new_bytes)}로 적습니다. 새 보관 드라이브를 준비하세요")
     return report
 
@@ -300,16 +322,19 @@ def start_import(
     tz_name: str = DEFAULT_TIMEZONE,
     progress=None,
     should_stop=None,
+    time_shift_minutes: int = 0,
+    planned: tuple[list[dict], dict] | None = None,
 ) -> ImportReport:
+    """planned: 바로 앞 미리보기에서 만든 계획(파일 정보를 다시 읽지 않으려고). 없으면 새로 분석한다."""
     sources = [Path(s) for s in sources]
     session = connect(extra_paths, write=not dry_run)
     try:
         if not dry_run and session.active_storage() is None:
             raise ImportAbort(_no_storage_message(session))
         _check_sources(session, sources)
-        items, notes = plan_sources(sources, tz_name)
+        items, notes = planned or plan_sources(sources, tz_name, progress, time_shift_minutes)
         if dry_run:
-            return _preview(session, items, notes)
+            return _preview(session, items, notes, progress)
         label = source_label or ", ".join(s.name or str(s) for s in sources)
         jobs = open_jobs(app_data_dir())
         try:
@@ -351,6 +376,8 @@ def _execute(session: Session, jobs, job_id: int, progress, should_stop) -> Impo
     status = "done"
     set_job_status(jobs, job_id, "running")
     items = pending_items(jobs, job_id)
+    if progress:
+        progress("copy", 0, len(items), total_bytes=sum(it["size"] for it in items))
     try:
         for n, it in enumerate(items, 1):
             if should_stop and should_stop():
@@ -368,7 +395,7 @@ def _execute(session: Session, jobs, job_id: int, progress, should_stop) -> Impo
                 status = "stopped_no_space"
                 break
             if progress:
-                progress(n, len(items), src.name)
+                progress("copy", n, len(items), src.name, it["size"])
     except KeyboardInterrupt:
         status = "interrupted"
     finally:
@@ -475,6 +502,37 @@ def _job_label(jobs, job_id: int) -> str | None:
 # ── 보고서·로그 ──────────────────────────────────────────
 
 
+def list_unfinished() -> list[dict]:
+    """끝나지 않은 가져오기 작업 (화면의 '이어하기' 안내용). 버린 작업은 빼고."""
+    jobs = open_jobs(app_data_dir())
+    try:
+        out = []
+        for job in unfinished_jobs(jobs):
+            counts = dict(jobs.execute(
+                "SELECT status, COUNT(*) FROM import_items WHERE job_id=? GROUP BY status", (job["id"],)
+            ).fetchall())
+            out.append({
+                "id": job["id"], "created_at": job["created_at"], "status": job["status"],
+                "source_label": job["source_label"], "source_roots": json.loads(job["source_roots"]),
+                "remaining": counts.get("pending", 0) + counts.get("copying", 0),
+                "copied": counts.get("copied", 0), "total": sum(counts.values()),
+            })
+        return out
+    finally:
+        jobs.close()
+
+
+def discard_job(job_id: int) -> None:
+    """이어 하지 않을 작업으로 표시 (이미 복사된 파일은 그대로 보관된다)."""
+    jobs = open_jobs(app_data_dir())
+    try:
+        if get_job(jobs, job_id) is None:
+            raise ImportAbort(f"작업 번호 {job_id}이(가) 없습니다")
+        set_job_status(jobs, job_id, "discarded")
+    finally:
+        jobs.close()
+
+
 def _gb(n: int) -> str:
     return f"{n / 1024**3:.2f}GB" if n >= 1024**3 else f"{n / 1024**2:.1f}MB"
 
@@ -508,7 +566,7 @@ def _job_report(session: Session, jobs, job_id: int, status: str) -> ImportRepor
     report.orphan_sidecars = notes.get("orphan_sidecars", [])
     if storage:
         free = free_space(storage.root)
-        if free < LOW_SPACE_WARNING_BYTES:
+        if free < load_settings().low_space_bytes:
             report.warnings.append(f"'{storage.label}' 남은 공간이 {_gb(free)}입니다. 새 보관 드라이브를 준비하세요")
     return report
 
@@ -516,9 +574,9 @@ def _job_report(session: Session, jobs, job_id: int, status: str) -> ImportRepor
 STATUS_KO = {
     "preview": "미리보기 (아무것도 복사하지 않음)",
     "done": "완료",
-    "interrupted": "중단됨 → --resume 으로 이어하기",
-    "stopped_no_space": "공간 부족으로 멈춤 → 새 보관 드라이브 등록·지정 후 --resume",
-    "source_missing": "원본을 찾을 수 없어 멈춤 → 원본을 다시 연결하고 --resume",
+    "interrupted": "중단됨 → 이어하기 (명령줄: --resume)",
+    "stopped_no_space": "공간 부족으로 멈춤 → 새 보관 드라이브 등록·지정 후 이어하기 (명령줄: --resume)",
+    "source_missing": "원본을 찾을 수 없어 멈춤 → 원본을 다시 연결하고 이어하기 (명령줄: --resume)",
 }
 
 
@@ -576,8 +634,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--tz", default=DEFAULT_TIMEZONE)
     args = parser.parse_args(argv)
 
-    def progress(done: int, total: int, name: str) -> None:
-        print(f"\r복사 중… {done}/{total}  {name[:40]:40}", end="", file=sys.stderr, flush=True)
+    phase_ko = {"analyze": "파일 정보 읽는 중", "check": "중복 확인 중", "copy": "복사 중"}
+
+    def progress(phase: str, done: int, total: int, name: str = "", size: int = 0, total_bytes: int = 0) -> None:
+        print(f"\r{phase_ko[phase]}… {done}/{total}  {name[:40]:40}", end="", file=sys.stderr, flush=True)
 
     try:
         if args.resume:
