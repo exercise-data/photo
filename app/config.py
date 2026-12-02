@@ -22,6 +22,10 @@ DEFAULT_TIMEZONE = "Asia/Seoul"
 APP_DIR_NAME = ".photoarchive"
 UNKNOWN_DATE_DIR = "_미확인날짜"
 
+# 썸네일: 긴 변 픽셀, WebP 품질 (PRD F6.1)
+THUMB_LONG_SIDE = 400
+THUMB_QUALITY = 80
+
 # 보관 드라이브 남은 용량 경고 기준 (PRD F1.7, 설정에서 변경 예정)
 LOW_SPACE_WARNING_BYTES = 50 * 1024**3
 # 복사할 때 드라이브에 항상 남겨 둘 여유 공간 (DB·로그 기록용)

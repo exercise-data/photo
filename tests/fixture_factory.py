@@ -51,9 +51,15 @@ def _tool(name: str) -> str:
     return str(path)
 
 
-def _jpeg(path: Path, color: tuple[int, int, int], size: tuple[int, int] = (64, 48)) -> None:
+def _jpeg(
+    path: Path, color: tuple[int, int, int], size: tuple[int, int] = (64, 48), right_color: tuple[int, int, int] | None = None
+) -> None:
+    """단색 JPEG. right_color를 주면 오른쪽 절반을 그 색으로 (회전 방향 확인용)."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    Image.new("RGB", size, color).save(path, "JPEG", quality=90)
+    img = Image.new("RGB", size, color)
+    if right_color:
+        img.paste(right_color, (size[0] // 2, 0, size[0], size[1]))
+    img.save(path, "JPEG", quality=90)
 
 
 def _png(path: Path, color: tuple[int, int, int]) -> None:
@@ -135,8 +141,9 @@ def build_fixtures(root: Path) -> dict[str, Expected]:
         m[f"camera/DCIM/100MSDCF/{name}"] = Expected("photo", "2025-05-05 12:00:00", "exif", note="같은 초, 서브초 없음 → 파일명 순")
 
     # 4) 회전된 세로 사진 (Orientation=6, 시계방향 90도 회전 필요)
+    #    왼쪽 빨강·오른쪽 파랑 → 바르게 세우면 위쪽 빨강·아래쪽 파랑
     p = cam / "DSC00030.JPG"
-    _jpeg(p, (120, 120, 0), size=(64, 48))
+    _jpeg(p, (220, 0, 0), size=(64, 48), right_color=(0, 0, 220))
     _write_exif(p, DateTimeOriginal="2025:05:06 09:00:00", Orientation_num="6")
     m["camera/DCIM/100MSDCF/DSC00030.JPG"] = Expected("photo", "2025-05-06 09:00:00", "exif", note="Orientation=6 세로")
 

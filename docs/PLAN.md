@@ -119,12 +119,13 @@
 
 **처음 나오는 개념**: 썸네일 캐시, EXIF 회전, 백그라운드 작업
 
-- [ ] `thumbnails.py`: JPG/PNG 등 Pillow, HEIC는 pillow-heif, RAW는 내장 미리보기 추출, 동영상은 FFmpeg 프레임
-- [ ] 장변 400px WebP, 보관 드라이브의 `thumbs/ab/cd/<sha256>.webp` 저장, Orientation 반영
-- [ ] 미생성 항목만 처리하는 일괄 작업 + 실패 기록(`thumb_status`)
-- [ ] **PC 썸네일 캐시** (PRD F6.5): 보관 드라이브 연결 시 없는 썸네일만 PC로 복사
-- [ ] 동영상 길이(duration)·해상도 DB 저장
-- [ ] 테스트: 형식별 썸네일 생성, 회전 사진 방향 확인, PC 캐시 복사
+- [x] `thumbnails.py`: JPG/PNG 등 Pillow, HEIC는 pillow-heif, RAW는 내장 미리보기 추출(ExifTool 상주, 원시 바이트), 동영상은 FFmpeg 프레임(1초, 짧으면 첫 장면)
+- [x] 장변 400px WebP, 보관 드라이브의 `thumbs/ab/cd/<sha256>.webp` 저장, Orientation 반영(RAW는 RAW의 회전 정보), PNG 투명도 유지
+- [x] 미생성 항목만 처리하는 일괄 작업(최근 사진부터, `--limit`) + 실패 기록(`thumb_status`, `thumb_error`), `--retry-failed`
+- [x] **PC 썸네일 캐시** (PRD F6.5): 없는 썸네일만 PC로 복사, `find_thumbnail`(드라이브 → PC 캐시 → 없음)
+- [x] 동영상 길이(duration)·해상도 DB 저장 — 가져올 때 ExifTool 값, 없으면 FFprobe로 보충
+- [x] 기존 library.db에 새 열 자동 추가(스키마 갱신 장치)
+- [x] 테스트: 형식별 썸네일 생성(JPG·PNG·HEIC·RAW·MP4·MTS), 회전 사진 방향(위 빨강·아래 파랑), PC 캐시, 깨진 파일, 원본 무변경
 
 **완료 조건**: 샘플 전 형식 썸네일 생성, 세로 사진이 바르게 보임. 보관 드라이브 분리 후에도 PC 캐시에 썸네일 존재.
 
@@ -244,3 +245,4 @@
 | 2026-12-02 | 0 | GitHub 첫 push, 가짜 샘플 생성기(28개 항목), WX50 사진 3장 확인, 테스트 10개 통과 → **Phase 0 완료** | 개인 샘플 중 동영상·삼성폰은 추후 추가 |
 | 2026-12-02 | 1 | scanner·metadata·survey 구현, 결정 2건(해외 사진=찍은 곳 시간, 비정상 날짜=다음 단서) 반영, 테스트 53개 통과, WX50 사진 3장 EXIF 판정 확인 | 남은 항목: WX50 동영상·삼성폰 실제 샘플 검증, 외장하드 기종 조사 |
 | 2026-12-02 | 2 | drives·db·catalog·importer 구현, 테스트 78개 통과(완료 조건 1~4 포함), WX50 사진 3장 실제 가져오기 확인(임시 폴더) → **Phase 2 완료** | 미리보기의 -wal/-shm 생성 문제 발견·수정 |
+| 2026-12-02 | 3 | thumbnails 구현, 테스트 91개 통과, WX50 사진 3장 썸네일(400x300, 장당 약 40KB) → **Phase 3 완료** | PC 캐시 예상치 2~3GB → 약 4GB로 수정 |

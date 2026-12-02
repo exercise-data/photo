@@ -179,7 +179,13 @@ pytest -q
 
 # 외부 도구 확인 (개발 PC는 winget 설치본이 PATH에 있음, tools/ 에 exe가 있으면 그것을 우선 사용)
 exiftool -ver
-ffmpeg -version
+ffmpeg -version     # ffprobe도 함께 설치됨 (동영상 정보 보충)
+
+# 기능별 명령 (Phase 5에서 화면으로 대체 예정)
+python -m app.scanner <원본폴더> [--report]          # 촬영일시 표 / 기종 조사 보고서 (읽기 전용)
+python -m app.drives register <경로> --label 보관1    # 드라이브 등록 (list / activate)
+python -m app.importer --src <원본폴더> [--dry-run]   # 가져오기 (--resume 이어하기)
+python -m app.thumbnails [--limit N]                 # 썸네일 만들기
 ```
 
 - 개발 폴더가 있는 E: 드라이브는 **exFAT**이다. git의 소유권 검사 때문에 `safe.directory`에 이 폴더를 등록해 두었다.

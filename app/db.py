@@ -58,7 +58,8 @@ CREATE TABLE IF NOT EXISTS files (
     camera_make   TEXT,
     camera_model  TEXT,
     imported_at   TEXT NOT NULL,
-    thumb_status  TEXT NOT NULL DEFAULT 'pending',
+    thumb_status  TEXT NOT NULL DEFAULT 'pending',   -- pending / done / failed
+    thumb_error   TEXT,
     last_verified_at TEXT,
     verify_status TEXT
 );
@@ -84,9 +85,24 @@ def library_path(drive_root: Path) -> Path:
     return Path(drive_root) / APP_DIR_NAME / "library.db"
 
 
+# 나중에 추가된 열: 이미 만들어진 library.db에도 자동으로 붙인다 (기존 기록은 그대로)
+LIBRARY_ADDED_COLUMNS = {
+    "files": [("thumb_error", "TEXT")],
+}
+
+
+def _ensure_columns(conn: sqlite3.Connection, added: dict[str, list[tuple[str, str]]]) -> None:
+    for table, columns in added.items():
+        existing = {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}
+        for name, decl in columns:
+            if name not in existing:
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {decl}")
+
+
 def open_library(drive_root: Path, drive_id: str) -> sqlite3.Connection:
     conn = _connect(library_path(drive_root))
     conn.executescript(LIBRARY_DDL)
+    _ensure_columns(conn, LIBRARY_ADDED_COLUMNS)
     conn.execute("INSERT OR IGNORE INTO meta VALUES ('schema_version', ?)", (str(LIBRARY_SCHEMA_VERSION),))
     conn.execute("INSERT OR IGNORE INTO meta VALUES ('drive_id', ?)", (drive_id,))
     conn.execute("INSERT OR IGNORE INTO meta VALUES ('revision', '0')")

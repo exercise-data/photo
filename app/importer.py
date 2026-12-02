@@ -546,6 +546,8 @@ def format_report(r: ImportReport) -> str:
         lines.append(f"[주의] {w}")
     if r.log_path:
         lines.append(f"로그: {r.log_path}")
+    if not r.dry_run and r.new:
+        lines.append("다음 단계: python -m app.thumbnails  (썸네일 만들기)")
     return "\n".join(lines)
 
 
