@@ -123,6 +123,28 @@ def test_video_local_time_model_exception(monkeypatch):
     assert r.taken_at == datetime(2025, 7, 3, 15, 0, 0)
 
 
+def test_avchd_numeric_make_and_sidecar_camera():
+    assert metadata.camera_of({"H264:Make": 0x0108, "H264:Model": "DSC-WX50"}) == ("SONY", "DSC-WX50")
+    video = {"QuickTime:CreateDate": "2026:12:02 16:37:40"}
+    thm = {"EXIF:Make": "SONY", "EXIF:Model": "DSC-WX50", "EXIF:DateTimeOriginal": "2026:12:02 16:37:40"}
+    merged = metadata.with_sidecar_camera(video, thm)
+    assert metadata.extract_info(merged).model == "DSC-WX50"
+    assert "EXIF:DateTimeOriginal" not in merged  # 기종만 가져온다
+    own = {**video, "QuickTime:Model": "X-1"}
+    assert metadata.with_sidecar_camera(own, thm) == own  # 동영상에 기종이 있으면 그대로
+
+
+def test_sony_camera_mp4_is_local_time():
+    """WX50 등 소니 카메라 MP4(형식 표시 MSNV)는 기종 정보가 없어도 현지 시간으로 읽는다 (실제 WX50 영상으로 확인)."""
+    tags = {"QuickTime:CreateDate": "2026:12:02 16:37:40", "QuickTime:MajorBrand": "MSNV"}
+    r = decide(tags, "video", "MAH04834.MP4")
+    assert (r.taken_at, r.source) == (datetime(2026, 12, 2, 16, 37, 40), "video_meta")
+    assert r.taken_at_utc == datetime(2026, 12, 2, 7, 37, 40, tzinfo=timezone.utc)
+    assert any("소니 카메라 MP4(MSNV)" in n for n in r.notes)
+    other = decide({**tags, "QuickTime:MajorBrand": "isom"}, "video", "VID.mp4")  # 일반 MP4는 그대로 UTC
+    assert other.taken_at == datetime(2026, 12, 3, 1, 37, 40)
+
+
 # ── 파일명 ───────────────────────────────────────────────
 
 

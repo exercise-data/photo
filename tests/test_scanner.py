@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta
 from pathlib import Path
+
+import pytest
 
 from app.scanner import analyze_folder, main, scan_folder
 
@@ -87,3 +90,23 @@ def test_private_wx50_photos(private_samples):
         assert (a.info.make, a.info.model) == ("SONY", "DSC-WX50")
         assert a.date.subsec is None  # WX50은 서브초를 기록하지 않음
     assert _snapshot(private_samples) == before
+
+
+def test_private_wx50_videos(private_samples):
+    """박사님 WX50 동영상(AVCHD .MTS, MP4): 촬영 시작 + 영상 길이 ≈ 파일 수정일(카메라가 파일을 닫은 시각, 현지 시간).
+
+    9시간 어긋나면(UTC로 잘못 변환) 실패한다.
+    """
+    _, analyzed = analyze_folder(private_samples)
+    videos = [a for a in analyzed if a.media.media_type == "video"]
+    if not videos:
+        pytest.skip("개인 샘플에 동영상이 없음")
+    for a in videos:
+        assert a.date.source == "video_meta", a.media.rel_path
+        closed = datetime.fromtimestamp(a.media.mtime)
+        end = a.date.taken_at + timedelta(seconds=a.info.duration_sec or 0)
+        assert abs(end - closed) <= timedelta(seconds=60), f"{a.media.rel_path}: {a.date.taken_at} / 수정일 {closed}"
+        assert (a.info.make, a.info.model) == ("SONY", "DSC-WX50"), a.media.rel_path  # MTS 번호식 제조사, MP4는 THM에서
+    mp4 = [a for a in videos if a.media.path.suffix.lower() == ".mp4"]
+    for a in mp4:  # MP4 옆의 .THM(작은 미리보기) 파일은 짝으로 함께 복사된다
+        assert [p.suffix.upper() for p in a.media.sidecars] == [".THM"]

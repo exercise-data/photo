@@ -33,7 +33,7 @@ BATCH_SIZE = 200  # ExifTool 한 번에 읽을 파일 수
 REQUESTED_TAGS = [
     "DateTimeOriginal", "CreateDate", "MediaCreateDate", "CreationDate", "CreationDateValue",
     "OffsetTimeOriginal", "OffsetTimeDigitized", "SubSecTimeOriginal",
-    "Make", "Model", "Orientation", "ImageSize", "Duration",
+    "Make", "Model", "Orientation", "ImageSize", "Duration", "MajorBrand",
 ]
 
 EXIFTOOL_ARGS = [
@@ -48,6 +48,11 @@ EXIFTOOL_ARGS = [
 # 기종 조사 보고서(PRD F3.5)에서 9시간 의심이 나온 기종을 박사님 확인 후 여기에 추가한다.
 # (제조사 정규식, 모델 정규식) — 대소문자 무시
 VIDEO_LOCAL_TIME_MODELS: list[tuple[str, str]] = []
+
+# 기종 정보가 동영상 안에 없어서 MP4 '형식 표시'(QuickTime MajorBrand)로 알아보는 현지 시간 기록 형식.
+# MSNV: 소니 디지털카메라·핸디캠의 MP4 — 2026-12 WX50 실제 영상으로 확인
+#       (CreateDate 16:37:40 = 촬영 시작, 파일 수정일 16:37:48 = 7초 영상 끝. 짝 THM 파일의 EXIF도 16:37:40)
+VIDEO_LOCAL_TIME_BRANDS = {"MSNV": "소니 카메라 MP4"}
 
 
 @dataclass(frozen=True)
@@ -218,11 +223,33 @@ def is_valid(dt: datetime, now: datetime) -> bool:
     return dt.year >= MIN_VALID_YEAR and dt <= now + FUTURE_TOLERANCE
 
 
+# AVCHD(.MTS) 동영상의 제조사는 번호로 기록된다 (ExifTool H264 표). 사진 EXIF와 같은 표기로 바꾼다.
+H264_MAKERS = {0x0103: "Panasonic", 0x0108: "SONY", 0x1011: "Canon", 0x1104: "JVC"}
+
+
+def camera_of(tags: dict) -> tuple[str | None, str | None]:
+    """(제조사, 모델). 동영상의 번호식 제조사도 이름으로."""
+    make, model = _first_suffix(tags, ":Make"), _first_suffix(tags, ":Model")
+    if isinstance(make, int):
+        make = H264_MAKERS.get(make, str(make))
+    return (str(make).strip() if make is not None else None, str(model).strip() if model is not None else None)
+
+
+def with_sidecar_camera(tags: dict, sidecar_tags: dict) -> dict:
+    """동영상에 기종 정보가 없으면 짝 파일(.THM 미리보기 등 EXIF가 있는 파일)의 제조사·모델을 붙인다.
+
+    예: WX50 MP4는 기종 정보가 없지만, 옆의 MAH04834.THM에 SONY DSC-WX50이 있다.
+    """
+    if _first_suffix(tags, ":Model") is not None:
+        return tags
+    make, model = camera_of(sidecar_tags)
+    extra = {k: v for k, v in (("Sidecar:Make", make), ("Sidecar:Model", model)) if v}
+    return {**tags, **extra}
+
+
 def extract_info(tags: dict) -> MediaInfo:
     info = MediaInfo(error=tags.get("_error") or tags.get("ExifTool:Error"))
-    make, model = _first_suffix(tags, ":Make"), _first_suffix(tags, ":Model")
-    info.make = str(make).strip() if make is not None else None
-    info.model = str(model).strip() if model is not None else None
+    info.make, info.model = camera_of(tags)
     size = _first_suffix(tags, ":ImageSize")
     if size:
         parts = re.split(r"[x ]", str(size).strip())
@@ -285,8 +312,14 @@ def determine_date(
             ("exif", "XMP 생성일시", tags.get("XMP:CreateDate"), None, None, "local"),
         ]
     else:
-        make, model = _first_suffix(tags, ":Make"), _first_suffix(tags, ":Model")
-        qt_kind = "local" if _video_local_time_model(make, model) else "utc"
+        make, model = camera_of(tags)
+        brand = str(tags.get("QuickTime:MajorBrand") or "").strip()
+        if _video_local_time_model(make, model):
+            qt_kind, local_reason = "local_exception", f"{make} {model}".strip()
+        elif brand in VIDEO_LOCAL_TIME_BRANDS:
+            qt_kind, local_reason = "local_exception", f"{VIDEO_LOCAL_TIME_BRANDS[brand]}({brand})"
+        else:
+            qt_kind, local_reason = "utc", None
         candidates += [
             # 시간대가 함께 적힌 날짜 (아이폰 등)
             ("video_meta", "QuickTime 생성일시(시간대 포함)", tags.get("QuickTime:CreationDate"), None, None, "local"),
@@ -310,6 +343,9 @@ def determine_date(
         if kind == "utc" and offset is None:
             local, utc = from_utc(dt)
             note = f"{label} UTC → {tz_name} 변환"
+        elif kind == "local_exception" and offset is None:
+            local, utc = dt, from_local(dt, None)
+            note = f"{label}: {local_reason}는 현지 시간 기록 → 변환하지 않음"
         else:
             local, utc = dt, from_local(dt, offset)
             note = None

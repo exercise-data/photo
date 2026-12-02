@@ -17,7 +17,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from app.config import DEFAULT_TIMEZONE
-from app.metadata import DateResult, MediaInfo, MetadataReader, determine_date, extract_info
+from app.metadata import DateResult, MediaInfo, MetadataReader, determine_date, extract_info, with_sidecar_camera
 
 PHOTO_EXT = {".jpg", ".jpeg", ".png", ".heic", ".heif", ".webp", ".gif", ".bmp", ".tif", ".tiff"}
 RAW_EXT = {".cr2", ".cr3", ".nef", ".arw", ".orf", ".rw2", ".raf", ".dng"}
@@ -145,11 +145,15 @@ def scan_folder(root: Path) -> ScanResult:
 def analyze_folder(root: Path, tz_name: str = DEFAULT_TIMEZONE, progress=None) -> tuple[ScanResult, list[AnalyzedFile]]:
     """탐색 + 메타데이터 읽기 + 촬영일시 결정."""
     scan = scan_folder(root)
+    # 동영상 옆의 .THM(작은 미리보기 JPEG)도 함께 읽는다 — 동영상에 없는 기종 정보가 들어 있다
+    thm = {m.path: s for m in scan.media if m.media_type == "video" for s in m.sidecars if s.suffix.lower() == ".thm"}
     with MetadataReader() as reader:
-        tags_by_path = reader.read([m.path for m in scan.media], progress=progress)
+        tags_by_path = reader.read([m.path for m in scan.media] + list(thm.values()), progress=progress)
     analyzed = []
     for m in scan.media:
         tags = tags_by_path.get(m.path, {})
+        if m.path in thm:
+            tags = with_sidecar_camera(tags, tags_by_path.get(thm[m.path], {}))
         info = extract_info(tags)
         date = determine_date(tags, m.media_type, m.path.name, m.mtime, tz_name)
         if info.error:
