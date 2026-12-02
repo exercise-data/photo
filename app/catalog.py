@@ -1,0 +1,308 @@
+"""통합 목록(catalog.db): 모든 보관 드라이브의 파일 요약 (PRD F5.4).
+
+- 위치: PC(%LOCALAPPDATA%\\PhotoArchive\\catalog.db) + 연결된 모든 보관·백업 드라이브의 .photoarchive/catalog.db 사본
+- 중복 판정은 이 목록 기준이라, 연결되지 않은 드라이브에 있는 사진도 중복으로 잡힌다.
+- 각 보관 드라이브의 항목은 그 드라이브의 library.db가 기준이다. revision(바뀐 횟수)으로 최신 여부를 판단한다.
+"""
+
+from __future__ import annotations
+
+import os
+import sqlite3
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from app.config import APP_DIR_NAME, app_data_dir
+from app.db import library_path, library_revision, now_iso, open_library
+from app.drives import DriveInfo, find_drives
+
+CATALOG_FILE = "catalog.db"
+CATALOG_SCHEMA_VERSION = 1
+
+CATALOG_DDL = """
+CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE IF NOT EXISTS drives (
+    drive_id     TEXT PRIMARY KEY,
+    role         TEXT NOT NULL,
+    label        TEXT NOT NULL,
+    seq          INTEGER,
+    created_at   TEXT,
+    last_path    TEXT,
+    last_seen_at TEXT
+);
+CREATE TABLE IF NOT EXISTS drive_sync (
+    drive_id  TEXT PRIMARY KEY,
+    revision  INTEGER NOT NULL,
+    synced_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS files (
+    drive_id     TEXT NOT NULL,
+    rel_path     TEXT NOT NULL,
+    sha256       TEXT NOT NULL,
+    taken_at     TEXT,
+    media_type   TEXT,
+    file_size    INTEGER,
+    camera_make  TEXT,
+    camera_model TEXT,
+    date_source  TEXT,
+    PRIMARY KEY (drive_id, rel_path)
+);
+CREATE INDEX IF NOT EXISTS idx_catalog_sha ON files(sha256);
+CREATE INDEX IF NOT EXISTS idx_catalog_size ON files(file_size);
+CREATE INDEX IF NOT EXISTS idx_catalog_taken ON files(taken_at);
+"""
+
+FILE_FIELDS = ("drive_id", "rel_path", "sha256", "taken_at", "media_type", "file_size", "camera_make", "camera_model", "date_source")
+DRIVE_FIELDS = ("drive_id", "role", "label", "seq", "created_at", "last_path", "last_seen_at")
+
+
+def pc_catalog_path() -> Path:
+    return app_data_dir() / CATALOG_FILE
+
+
+def drive_catalog_path(drive_root: Path) -> Path:
+    return Path(drive_root) / APP_DIR_NAME / CATALOG_FILE
+
+
+def _open_readonly(path: Path) -> sqlite3.Connection:
+    conn = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+class Catalog:
+    def __init__(self, path: Path):
+        self.path = Path(path)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.conn = sqlite3.connect(self.path)
+        self.conn.row_factory = sqlite3.Row
+        self.conn.execute("PRAGMA journal_mode=WAL")
+        self.conn.executescript(CATALOG_DDL)
+        self.conn.execute("INSERT OR IGNORE INTO meta VALUES ('schema_version', ?)", (str(CATALOG_SCHEMA_VERSION),))
+        self.conn.commit()
+
+    def close(self) -> None:
+        self.conn.close()
+
+    # ── 드라이브 ──
+
+    def upsert_drive(self, info: DriveInfo) -> None:
+        with self.conn:
+            self.conn.execute(
+                "INSERT INTO drives VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(drive_id) DO UPDATE SET "
+                "role=excluded.role, label=excluded.label, seq=excluded.seq, last_path=excluded.last_path, "
+                "last_seen_at=excluded.last_seen_at",
+                (info.drive_id, info.role, info.label, info.seq, info.created_at, str(info.root), now_iso()),
+            )
+
+    def list_drives(self) -> list[dict]:
+        return [dict(r) for r in self.conn.execute("SELECT * FROM drives ORDER BY role DESC, seq, label")]
+
+    def find_drive(self, name: str) -> dict | None:
+        for d in self.list_drives():
+            if d["label"] == name or d["drive_id"].startswith(name):
+                return d
+        return None
+
+    def drive_label(self, drive_id: str) -> str:
+        row = self.conn.execute("SELECT label FROM drives WHERE drive_id=?", (drive_id,)).fetchone()
+        return row[0] if row else drive_id[:8]
+
+    def known_paths(self) -> list[Path]:
+        return [Path(r[0]) for r in self.conn.execute("SELECT last_path FROM drives WHERE last_path IS NOT NULL")]
+
+    def _meta(self, key: str) -> str | None:
+        row = self.conn.execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()
+        return row[0] if row else None
+
+    def set_active(self, drive_id: str) -> None:
+        with self.conn:
+            self.conn.execute("INSERT OR REPLACE INTO meta VALUES ('active_drive_id', ?)", (drive_id,))
+            self.conn.execute("INSERT OR REPLACE INTO meta VALUES ('active_set_at', ?)", (now_iso(),))
+
+    def active_drive_id(self) -> str | None:
+        return self._meta("active_drive_id")
+
+    # ── 파일 ──
+
+    def find_by_sha(self, sha256: str) -> list[dict]:
+        rows = self.conn.execute(
+            "SELECT f.drive_id, f.rel_path, COALESCE(d.label, substr(f.drive_id, 1, 8)) AS label "
+            "FROM files f LEFT JOIN drives d ON d.drive_id = f.drive_id WHERE f.sha256=?",
+            (sha256,),
+        )
+        return [dict(r) for r in rows]
+
+    def has_size(self, size: int) -> bool:
+        return self.conn.execute("SELECT 1 FROM files WHERE file_size=? LIMIT 1", (size,)).fetchone() is not None
+
+    def count_files(self, drive_id: str | None = None) -> int:
+        if drive_id:
+            return self.conn.execute("SELECT COUNT(*) FROM files WHERE drive_id=?", (drive_id,)).fetchone()[0]
+        return self.conn.execute("SELECT COUNT(*) FROM files").fetchone()[0]
+
+    def add_file(self, drive_id: str, record: dict, library_rev: int) -> None:
+        """가져오기 중 1개씩 추가 (같은 작업 안의 중복도 바로 잡히도록)."""
+        row = {**record, "drive_id": drive_id}
+        with self.conn:
+            self.conn.execute(
+                f"INSERT OR REPLACE INTO files ({', '.join(FILE_FIELDS)}) VALUES ({', '.join('?' for _ in FILE_FIELDS)})",
+                [row.get(k) for k in FILE_FIELDS],
+            )
+            self.conn.execute("INSERT OR REPLACE INTO drive_sync VALUES (?, ?, ?)", (drive_id, library_rev, now_iso()))
+
+    def sync_from_library(self, drive_id: str, lib: sqlite3.Connection) -> bool:
+        """보관 드라이브의 library.db를 기준으로 그 드라이브 항목을 다시 맞춘다. 바뀐 게 없으면 건너뜀."""
+        rev = library_revision(lib)
+        row = self.conn.execute("SELECT revision FROM drive_sync WHERE drive_id=?", (drive_id,)).fetchone()
+        if row and row[0] == rev:
+            return False
+        rows = lib.execute(
+            "SELECT rel_path, sha256, taken_at, media_type, file_size, camera_make, camera_model, date_source FROM files"
+        ).fetchall()
+        with self.conn:
+            self.conn.execute("DELETE FROM files WHERE drive_id=?", (drive_id,))
+            self.conn.executemany(
+                f"INSERT INTO files ({', '.join(FILE_FIELDS)}) VALUES ({', '.join('?' for _ in FILE_FIELDS)})",
+                [(drive_id, *tuple(r)) for r in rows],
+            )
+            self.conn.execute("INSERT OR REPLACE INTO drive_sync VALUES (?, ?, ?)", (drive_id, rev, now_iso()))
+        return True
+
+    # ── 사본과 합치기 ──
+
+    def merge_from(self, other_path: Path) -> None:
+        """다른 곳(드라이브)의 통합 목록 사본과 합친다. 드라이브별로 revision이 더 높은 쪽을 택한다."""
+        other = _open_readonly(other_path)
+        try:
+            with self.conn:
+                for d in other.execute("SELECT * FROM drives"):
+                    mine = self.conn.execute("SELECT last_seen_at FROM drives WHERE drive_id=?", (d["drive_id"],)).fetchone()
+                    if mine is None or (d["last_seen_at"] or "") > (mine[0] or ""):
+                        self.conn.execute(
+                            f"INSERT OR REPLACE INTO drives VALUES ({', '.join('?' for _ in DRIVE_FIELDS)})",
+                            [d[k] for k in DRIVE_FIELDS],
+                        )
+                for s in other.execute("SELECT * FROM drive_sync"):
+                    mine = self.conn.execute("SELECT revision FROM drive_sync WHERE drive_id=?", (s["drive_id"],)).fetchone()
+                    if mine is not None and mine[0] >= s["revision"]:
+                        continue
+                    rows = other.execute(
+                        f"SELECT {', '.join(FILE_FIELDS)} FROM files WHERE drive_id=?", (s["drive_id"],)
+                    ).fetchall()
+                    self.conn.execute("DELETE FROM files WHERE drive_id=?", (s["drive_id"],))
+                    self.conn.executemany(
+                        f"INSERT INTO files ({', '.join(FILE_FIELDS)}) VALUES ({', '.join('?' for _ in FILE_FIELDS)})",
+                        [tuple(r) for r in rows],
+                    )
+                    self.conn.execute(
+                        "INSERT OR REPLACE INTO drive_sync VALUES (?, ?, ?)", (s["drive_id"], s["revision"], s["synced_at"])
+                    )
+                theirs = {r[0]: r[1] for r in other.execute("SELECT key, value FROM meta")}
+                if (theirs.get("active_set_at") or "") > (self._meta("active_set_at") or ""):
+                    self.conn.execute("INSERT OR REPLACE INTO meta VALUES ('active_drive_id', ?)", (theirs["active_drive_id"],))
+                    self.conn.execute("INSERT OR REPLACE INTO meta VALUES ('active_set_at', ?)", (theirs["active_set_at"],))
+        finally:
+            other.close()
+
+    def save_copy(self, drive_root: Path) -> None:
+        """이 목록의 사본을 드라이브에 저장한다 (임시 파일에 쓴 뒤 이름 바꾸기)."""
+        dest = drive_catalog_path(drive_root)
+        tmp = dest.with_name(dest.name + ".partial")
+        tmp.unlink(missing_ok=True)
+        out = sqlite3.connect(tmp)
+        try:
+            self.conn.backup(out)
+            out.execute("PRAGMA journal_mode=DELETE")
+            out.commit()
+        finally:
+            out.close()
+        os.replace(tmp, dest)
+
+
+@dataclass
+class Session:
+    """프로그램이 지금 보고 있는 상태: 통합 목록 + 연결된 드라이브."""
+
+    catalog: Catalog
+    drives: list[DriveInfo] = field(default_factory=list)
+
+    def connected(self, drive_id: str | None) -> DriveInfo | None:
+        return next((d for d in self.drives if d.drive_id == drive_id), None)
+
+    def active_storage(self) -> DriveInfo | None:
+        """'현재 사용 중' 보관 드라이브가 연결되어 있으면 그 정보, 아니면 None."""
+        d = self.connected(self.catalog.active_drive_id())
+        return d if d and d.role == "storage" else None
+
+    def active_label(self) -> str | None:
+        active = self.catalog.active_drive_id()
+        return self.catalog.drive_label(active) if active else None
+
+    def save_copies(self) -> None:
+        for d in self.drives:
+            self.catalog.save_copy(d.root)
+
+    def drive_rows(self) -> list[dict]:
+        active = self.catalog.active_drive_id()
+        rows = []
+        for r in self.catalog.list_drives():
+            d = self.connected(r["drive_id"])
+            rows.append({**r, "connected": d is not None, "path": str(d.root) if d else r["last_path"], "active": r["drive_id"] == active})
+        return rows
+
+
+def connect(extra_paths: list[Path] | tuple = (), write: bool = True) -> Session:
+    """드라이브를 찾고 통합 목록을 최신으로 맞춘다.
+
+    write=False(미리보기)일 때는 드라이브에 아무것도 쓰지 않는다 (PC 쪽 통합 목록만 갱신).
+    """
+    catalog = Catalog(pc_catalog_path())
+    drives = find_drives([*catalog.known_paths(), *extra_paths])
+    # 1) 드라이브에 있는 사본과 합치기 (PC 목록이 없거나 오래됐을 때 복구)
+    for d in drives:
+        copy = drive_catalog_path(d.root)
+        if copy.is_file():
+            catalog.merge_from(copy)
+    # 사본에서 새로 알게 된 드라이브 위치가 있으면 한 번 더 찾기
+    more = find_drives([*catalog.known_paths(), *extra_paths])
+    known_ids = {d.drive_id for d in drives}
+    drives += [d for d in more if d.drive_id not in known_ids]
+    # 2) 드라이브 정보(현재 위치) 갱신
+    for d in drives:
+        catalog.upsert_drive(d)
+    # 3) 보관 드라이브의 library.db 기준으로 맞추기, 사본 저장
+    if write:
+        for d in drives:
+            if d.role == "storage":
+                lib = open_library(d.root, d.drive_id)
+                try:
+                    catalog.sync_from_library(d.drive_id, lib)
+                finally:
+                    lib.close()
+        session = Session(catalog, drives)
+        session.save_copies()
+        return session
+    for d in drives:  # 미리보기: 드라이브에 아무 파일도 만들지 않고 읽기만
+        lib = _open_library_snapshot(library_path(d.root)) if d.role == "storage" else None
+        if lib is None:
+            continue
+        try:
+            catalog.sync_from_library(d.drive_id, lib)
+        except sqlite3.Error:
+            pass  # 읽지 못하면 드라이브의 통합 목록 사본(위 1단계)으로 대신한다
+        finally:
+            lib.close()
+    return Session(catalog, drives)
+
+
+def _open_library_snapshot(path: Path) -> sqlite3.Connection | None:
+    """library.db를 '변경 불가' 모드로 연다. 이 모드는 -wal/-shm 보조 파일을 만들지 않는다.
+
+    끝나지 않은 -wal 파일이 남아 있으면(전원 차단 등) 내용이 불완전할 수 있으므로 읽지 않는다.
+    """
+    if not path.is_file() or path.with_name(path.name + "-wal").exists():
+        return None
+    conn = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro&immutable=1", uri=True)
+    conn.row_factory = sqlite3.Row
+    return conn

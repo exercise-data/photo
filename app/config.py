@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import shutil
 import sys
 from pathlib import Path
@@ -16,6 +17,36 @@ TOOLS_DIR = PROJECT_ROOT / "tools"
 
 # 기본 시간대 (설정 화면에서 변경 가능하게 할 예정, PRD F3.3)
 DEFAULT_TIMEZONE = "Asia/Seoul"
+
+# 드라이브 안의 프로그램 전용 폴더와 미확인 날짜 폴더 이름 (CLAUDE.md 6절)
+APP_DIR_NAME = ".photoarchive"
+UNKNOWN_DATE_DIR = "_미확인날짜"
+
+# 보관 드라이브 남은 용량 경고 기준 (PRD F1.7, 설정에서 변경 예정)
+LOW_SPACE_WARNING_BYTES = 50 * 1024**3
+# 복사할 때 드라이브에 항상 남겨 둘 여유 공간 (DB·로그 기록용)
+SPACE_MARGIN_BYTES = 200 * 1024**2
+
+
+def app_data_dir() -> Path:
+    """PC 쪽 프로그램 데이터 폴더 (통합 목록, 작업 기록, PC 썸네일 캐시).
+
+    기본: %LOCALAPPDATA%\\PhotoArchive
+    테스트에서는 환경변수 PHOTOARCHIVE_HOME 으로 임시 폴더를 지정해 실제 데이터를 건드리지 않는다.
+    """
+    override = os.environ.get("PHOTOARCHIVE_HOME")
+    if override:
+        return Path(override)
+    local = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+    return Path(local) / "PhotoArchive"
+
+
+def drive_letter_scan_enabled() -> bool:
+    """연결된 드라이브(C:, D:, E: …)를 뒤져 보관 드라이브를 찾을지.
+
+    테스트에서는 PHOTOARCHIVE_NO_DRIVE_SCAN=1 로 꺼서 실제 외장 드라이브를 절대 건드리지 않는다.
+    """
+    return os.environ.get("PHOTOARCHIVE_NO_DRIVE_SCAN") != "1"
 
 
 def find_tool(name: str) -> Path | None:

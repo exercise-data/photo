@@ -116,10 +116,15 @@ PhotoArchive/
    ├─ catalog.db                       # 통합 목록 사본
    └─ logs/
 
-<PC> %LOCALAPPDATA%\PhotoArchive\
+<PC> %LOCALAPPDATA%\PhotoArchive\       # 테스트에서는 PHOTOARCHIVE_HOME 으로 임시 폴더 지정
 ├─ catalog.db                          # 통합 목록 (중복 판정·통합 타임라인의 기준)
+├─ jobs.db                             # 가져오기 작업 진행 기록 (이어하기)
 └─ thumbs/                             # 모든 보관 드라이브의 썸네일 사본 (미연결 드라이브 표시용)
 ```
+
+- `_미확인날짜/` 안의 파일은 원본 이름 유지(확장자 소문자), 겹치면 `_001` (PRD F4.10).
+- 테스트는 conftest의 자동 안전장치로 PC 데이터 폴더를 임시 폴더로 돌리고 드라이브 문자 검색을 끈다
+  (`PHOTOARCHIVE_HOME`, `PHOTOARCHIVE_NO_DRIVE_SCAN=1`). 실제 보관·백업 드라이브를 테스트가 건드리지 않게 하기 위함.
 
 - 파일명: `YYYY-MM-DD_HHMMSS[_NNN].<소문자 확장자>`. 원본 파일명은 DB에 보관한다.
 - 보관 드라이브만 다른 PC에 꽂아도 그 드라이브의 사진이 열람되도록 DB·썸네일을 드라이브 안에 둔다.

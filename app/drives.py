@@ -1,0 +1,294 @@
+"""드라이브 신분증(drive.json): 등록·찾기·안전 검사 (PRD F1).
+
+- 드라이브는 드라이브 문자(E:, F:)가 아니라 drive.json의 drive_id로 알아본다.
+- 사용자가 명시적으로 등록할 때만 .photoarchive/ 를 만든다. 그 외에는 어떤 드라이브에도 쓰지 않는다.
+
+명령줄:
+    python -m app.drives register <경로> --role storage --label 보관1 [--activate] [--yes]
+    python -m app.drives list
+    python -m app.drives activate <이름 또는 drive_id>
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import shutil
+import string
+import sys
+import uuid
+from dataclasses import asdict, dataclass
+from datetime import datetime
+from pathlib import Path
+
+from app import __version__
+from app.config import APP_DIR_NAME, drive_letter_scan_enabled
+
+DRIVE_FILE = "drive.json"
+ROLES = ("storage", "backup")
+ROLE_KO = {"storage": "보관", "backup": "백업"}
+
+# 비어 있는지 볼 때 무시하는 시스템 항목
+_SYSTEM_ENTRIES = {"$recycle.bin", "system volume information", APP_DIR_NAME}
+
+
+@dataclass
+class DriveInfo:
+    drive_id: str
+    role: str  # storage / backup
+    label: str  # 예: 보관1
+    seq: int
+    created_at: str
+    app_version: str = ""
+    root: Path | None = None  # 지금 연결된 위치 (drive.json에는 저장하지 않음)
+
+    def to_json(self) -> dict:
+        d = asdict(self)
+        d.pop("root")
+        return d
+
+
+@dataclass
+class RegistrationCheck:
+    errors: list[str]  # 하나라도 있으면 등록 불가
+    warnings: list[str]  # 확인 후 진행 가능
+
+
+class DriveError(Exception):
+    pass
+
+
+# ── Windows 드라이브 정보 ────────────────────────────────
+
+
+def drive_roots() -> list[Path]:
+    """연결된 드라이브 루트 목록 (이동식·고정·RAM 디스크만, CD·네트워크 제외)."""
+    if sys.platform != "win32" or not drive_letter_scan_enabled():
+        return []
+    import ctypes
+
+    k32 = ctypes.windll.kernel32
+    mask = k32.GetLogicalDrives()
+    roots = []
+    for i, letter in enumerate(string.ascii_uppercase):
+        if mask & (1 << i):
+            root = f"{letter}:\\"
+            if k32.GetDriveTypeW(root) in (2, 3, 6):  # 이동식, 고정, RAM
+                roots.append(Path(root))
+    return roots
+
+
+def get_filesystem(path: Path) -> str | None:
+    """경로가 있는 드라이브의 파일 시스템 이름 (NTFS, exFAT, FAT32 …). 모르면 None."""
+    if sys.platform != "win32":
+        return None
+    import ctypes
+
+    k32 = ctypes.windll.kernel32
+    vol = ctypes.create_unicode_buffer(261)
+    if not k32.GetVolumePathNameW(str(path), vol, 261):
+        return None
+    fs = ctypes.create_unicode_buffer(261)
+    if not k32.GetVolumeInformationW(vol.value, None, 0, None, None, None, fs, 261):
+        return None
+    return fs.value or None
+
+
+def free_space(path: Path) -> int:
+    return shutil.disk_usage(path).free
+
+
+def _set_hidden(path: Path) -> None:
+    if sys.platform == "win32":
+        import ctypes
+
+        ctypes.windll.kernel32.SetFileAttributesW(str(path), 0x02)  # FILE_ATTRIBUTE_HIDDEN
+
+
+# ── 신분증 읽기·찾기 ─────────────────────────────────────
+
+
+def drive_file(root: Path) -> Path:
+    return Path(root) / APP_DIR_NAME / DRIVE_FILE
+
+
+def read_drive(root: Path) -> DriveInfo | None:
+    """root에 신분증이 있으면 읽어서 돌려준다. 없거나 깨졌으면 None."""
+    f = drive_file(root)
+    try:
+        data = json.loads(f.read_text(encoding="utf-8"))
+        return DriveInfo(
+            drive_id=data["drive_id"], role=data["role"], label=data["label"], seq=int(data.get("seq", 0)),
+            created_at=data.get("created_at", ""), app_version=data.get("app_version", ""), root=Path(root),
+        )
+    except (OSError, ValueError, KeyError):
+        return None
+
+
+def find_drives(extra_paths: list[Path] | tuple = ()) -> list[DriveInfo]:
+    """연결된 드라이브 루트 + 추가 경로(통합 목록에 기록된 마지막 위치 등)에서 신분증을 찾는다.
+
+    같은 drive_id가 여러 곳에서 보이면 처음 찾은 것만 쓴다.
+    """
+    found: dict[str, DriveInfo] = {}
+    seen: set[str] = set()
+    for root in [*drive_roots(), *(Path(p) for p in extra_paths)]:
+        key = os.path.normcase(str(root))
+        if key in seen:
+            continue
+        seen.add(key)
+        info = read_drive(root)
+        if info and info.drive_id not in found:
+            found[info.drive_id] = info
+    return list(found.values())
+
+
+def _registered_parent(path: Path) -> Path | None:
+    """path의 상위 폴더 중 이미 등록된 드라이브가 있으면 그 위치."""
+    for parent in path.resolve().parents:
+        if drive_file(parent).is_file():
+            return parent
+    return None
+
+
+def _inside_git_repo(path: Path) -> bool:
+    p = path.resolve()
+    return any((q / ".git").exists() for q in (p, *p.parents))
+
+
+def paths_overlap(a: Path, b: Path) -> bool:
+    """두 경로가 같거나 한쪽이 다른 쪽 안에 있으면 True."""
+    ra, rb = Path(a).resolve(), Path(b).resolve()
+    return ra == rb or ra in rb.parents or rb in ra.parents
+
+
+# ── 등록 ────────────────────────────────────────────────
+
+
+def check_registration(root: Path, role: str) -> RegistrationCheck:
+    """등록 전 안전 검사 (PRD F1.3·F1.4)."""
+    root = Path(root)
+    errors: list[str] = []
+    warnings: list[str] = []
+    if role not in ROLES:
+        errors.append(f"역할은 {ROLES} 중 하나여야 합니다: {role}")
+    if not root.is_dir():
+        errors.append(f"폴더가 없습니다: {root}")
+        return RegistrationCheck(errors, warnings)
+
+    existing = read_drive(root)
+    if existing:
+        errors.append(f"이미 '{existing.label}'({ROLE_KO.get(existing.role, existing.role)}용)으로 등록된 위치입니다")
+    parent = _registered_parent(root)
+    if parent:
+        errors.append(f"이미 등록된 드라이브({parent}) 안의 폴더는 등록할 수 없습니다")
+    if _inside_git_repo(root):
+        errors.append("개발 폴더(git 저장소) 안에는 보관·백업 위치를 만들 수 없습니다")
+
+    entries = [e for e in root.iterdir() if e.name.lower() not in _SYSTEM_ENTRIES]
+    if any(e.name.upper() == "DCIM" for e in entries):
+        warnings.append("DCIM 폴더가 있습니다. 카메라나 SD카드처럼 보입니다")
+    if entries:
+        warnings.append(f"비어 있지 않습니다 (항목 {len(entries)}개). 기존 파일은 그대로 두고 함께 씁니다")
+    fs = get_filesystem(root)
+    if fs and fs.upper() in ("FAT32", "FAT", "EXFAT"):
+        msg = f"파일 시스템이 {fs}입니다. NTFS를 권장합니다 (전원 차단에 강함)"
+        if fs.upper() in ("FAT32", "FAT"):
+            msg += ". FAT32는 4GB 넘는 동영상을 저장할 수 없습니다"
+        warnings.append(msg)
+    return RegistrationCheck(errors, warnings)
+
+
+def register_drive(root: Path, role: str, label: str, seq: int = 0, accept_warnings: bool = False) -> DriveInfo:
+    """신분증을 만들어 드라이브를 등록한다. 검사 오류가 있거나 경고를 수락하지 않으면 DriveError."""
+    root = Path(root)
+    check = check_registration(root, role)
+    if check.errors:
+        raise DriveError("등록할 수 없습니다:\n- " + "\n- ".join(check.errors))
+    if check.warnings and not accept_warnings:
+        raise DriveError("확인이 필요합니다:\n- " + "\n- ".join(check.warnings))
+
+    info = DriveInfo(
+        drive_id=str(uuid.uuid4()), role=role, label=label, seq=seq,
+        created_at=datetime.now().isoformat(timespec="seconds"), app_version=__version__, root=root,
+    )
+    app_dir = root / APP_DIR_NAME
+    app_dir.mkdir(exist_ok=True)
+    _set_hidden(app_dir)
+    tmp = app_dir / (DRIVE_FILE + ".partial")
+    tmp.write_text(json.dumps(info.to_json(), ensure_ascii=False, indent=2), encoding="utf-8")
+    os.replace(tmp, drive_file(root))
+    return info
+
+
+# ── 명령줄 ───────────────────────────────────────────────
+
+
+def _print_drives(rows) -> None:
+    if not rows:
+        print("등록된 드라이브가 없습니다.")
+        return
+    for r in rows:
+        state = "● 연결됨" if r["connected"] else "○ 미연결"
+        active = "  [현재 사용 중]" if r["active"] else ""
+        print(f"{r['label']:8} {ROLE_KO.get(r['role'], r['role'])}  {state}  {r['path'] or '-'}  ({r['drive_id'][:8]}){active}")
+
+
+def main(argv: list[str] | None = None) -> int:
+    from app.catalog import connect
+
+    parser = argparse.ArgumentParser(prog="python -m app.drives", description="보관·백업 드라이브 관리")
+    sub = parser.add_subparsers(dest="cmd", required=True)
+    p_reg = sub.add_parser("register", help="드라이브(또는 폴더)를 등록")
+    p_reg.add_argument("path", type=Path)
+    p_reg.add_argument("--role", choices=ROLES, default="storage")
+    p_reg.add_argument("--label", required=True, help="예: 보관1, 백업1")
+    p_reg.add_argument("--activate", action="store_true", help="새 사진을 이 보관 드라이브에 넣도록 '현재 사용 중'으로 지정")
+    p_reg.add_argument("--yes", action="store_true", help="경고를 확인했고 진행합니다")
+    sub.add_parser("list", help="등록된 드라이브 목록")
+    p_act = sub.add_parser("activate", help="'현재 사용 중' 보관 드라이브 변경")
+    p_act.add_argument("name", help="이름(label) 또는 drive_id 앞부분")
+    args = parser.parse_args(argv)
+
+    if args.cmd == "register":
+        check = check_registration(args.path, args.role)
+        for e in check.errors:
+            print(f"[불가] {e}")
+        if check.errors:
+            return 1
+        for w in check.warnings:
+            print(f"[경고] {w}")
+        if check.warnings and not args.yes:
+            print("경고를 확인했다면 --yes 를 붙여 다시 실행하세요.")
+            return 1
+        session = connect(extra_paths=[args.path])
+        seq = 1 + max((d["seq"] for d in session.catalog.list_drives() if d["role"] == args.role), default=0)
+        info = register_drive(args.path, args.role, args.label, seq=seq, accept_warnings=True)
+        session = connect(extra_paths=[args.path])
+        if args.role == "storage" and (args.activate or session.catalog.active_drive_id() is None):
+            session.catalog.set_active(info.drive_id)
+            session.save_copies()
+        print(f"등록 완료: {info.label} ({ROLE_KO[info.role]}용, {info.drive_id[:8]}) → {args.path}")
+        _print_drives(session.drive_rows())
+        return 0
+
+    session = connect()
+    if args.cmd == "list":
+        _print_drives(session.drive_rows())
+        return 0
+    if args.cmd == "activate":
+        row = session.catalog.find_drive(args.name)
+        if row is None or row["role"] != "storage":
+            print(f"보관 드라이브를 찾을 수 없습니다: {args.name}")
+            return 1
+        session.catalog.set_active(row["drive_id"])
+        session.save_copies()
+        print(f"'{row['label']}'을(를) 현재 사용 중 보관 드라이브로 지정했습니다.")
+        _print_drives(session.drive_rows())
+        return 0
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
