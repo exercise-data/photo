@@ -68,6 +68,7 @@ PhotoArchive/
 │  ├─ drives.py          # 드라이브 신분증(drive.json) 등록·찾기·안전 검사
 │  ├─ scanner.py         # 원본 폴더 탐색, 미디어 파일 판별
 │  ├─ metadata.py        # ExifTool로 촬영일시 추출, 시간대 처리
+│  ├─ survey.py          # 기종 조사 보고서 (읽기 전용)
 │  ├─ importer.py        # 복사·검증·이름 결정·중복 처리, 이어하기
 │  ├─ db.py              # 드라이브 DB(library.db) 스키마·쿼리
 │  ├─ catalog.py         # 통합 목록(catalog.db) — 중복 판정, 드라이브 간 동기화·복구
@@ -130,11 +131,13 @@ PhotoArchive/
 우선순위대로 시도하고, 어떤 출처를 썼는지 `date_source` 컬럼에 기록한다.
 
 1. 사진: `DateTimeOriginal` (+ `OffsetTimeOriginal` 있으면 반영) → `CreateDate`
+   - 시간대가 기록된 해외 사진은 **찍은 곳의 시간**으로 정리하고, UTC는 `taken_at_utc`에 따로 둔다 (PRD F3.8).
 2. 동영상: `QuickTime:CreateDate` / `MediaCreateDate` — **대부분 UTC로 저장되므로 현지 시간(기본 Asia/Seoul)으로 변환**.
    단, 일부 카메라는 현지 시간을 그대로 기록하므로 제조사별 예외를 `metadata.py`에 모아 관리한다.
 3. 파일명 패턴 (`IMG_20261202_140312.jpg`, `VID_20261202_...mp4`, `PXL_20261202_...` 등 안드로이드 형식, 삼성 `20261202_140312.jpg`)
 4. 파일 수정일(mtime) — 최후 수단. `date_source='mtime'`으로 표시해 화면에서 구분.
-5. 위 모두 실패 또는 1990년 이전·미래 날짜 → `_미확인날짜/`
+5. 어떤 단서의 날짜가 1990년 이전·미래면 그 단서를 버리고 다음 단서로 넘어간다(기록은 남김, PRD F3.9).
+   모든 단서가 실패하면 → `_미확인날짜/`
 
 시간대 기본값은 설정에서 바꿀 수 있게 한다.
 

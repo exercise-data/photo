@@ -6,5 +6,7 @@ PyExifTool==0.5.6
 # 이미지 처리(썸네일) + HEIC 지원
 pillow==13.0.0
 pillow-heif==1.9.0
+# 시간대 자료 (Windows에는 내장 시간대 DB가 없어 zoneinfo가 이 패키지를 사용)
+tzdata==2026.6
 # 테스트
 pytest==9.2.0

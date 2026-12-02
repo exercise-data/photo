@@ -23,6 +23,16 @@ def generated_samples(tmp_path_factory) -> tuple[Path, dict[str, Expected]]:
 
 
 @pytest.fixture(scope="session")
+def analyzed_samples(generated_samples):
+    """가짜 샘플을 탐색·분석한 결과 (ExifTool을 한 번만 돌리려고 세션 공유)."""
+    from app.scanner import analyze_folder
+
+    root, manifest = generated_samples
+    scan, analyzed = analyze_folder(root)
+    return root, manifest, scan, {a.media.rel_path: a for a in analyzed}
+
+
+@pytest.fixture(scope="session")
 def private_samples() -> Path:
     if not PRIVATE_DIR.is_dir() or not any(PRIVATE_DIR.iterdir()):
         pytest.skip("개인 샘플 폴더(tests/fixtures_private)가 없어 건너뜀")

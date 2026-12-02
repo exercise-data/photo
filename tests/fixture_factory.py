@@ -188,6 +188,16 @@ def build_fixtures(root: Path) -> dict[str, Expected]:
     _video(phone / "VID_20250702_090000.mp4", "green", None)
     m["phone/DCIM/Camera/VID_20250702_090000.mp4"] = Expected("video", "2025-07-02 09:00:00", "filename", note="메타데이터 시간 없음")
 
+    # 10-1) 현지 시간을 UTC 자리에 기록하는 옛 카메라 흉내 (기종 조사 보고서의 9시간 의심 대상)
+    #       실제 촬영 2025-07-03 15:00(서울)인데 15:00을 그대로 기록 → 규칙대로 변환하면 07-04 00:00으로 틀어짐
+    p = root / "old_camera" / "MOV00001.mp4"
+    _video(p, "yellow", "2025-07-03T15:00:00Z")
+    _run([_tool("exiftool"), "-q", "-overwrite_original", "-UserData:Make=OLDCAM", "-UserData:Model=V-1", str(p)])
+    special_mtime["old_camera/MOV00001.mp4"] = "2025-07-03 15:00:30"
+    m["old_camera/MOV00001.mp4"] = Expected(
+        "video", "2025-07-04 00:00:00", "video_meta", note="현지 시간 기록 카메라 흉내 → 보고서 9시간 의심 대상"
+    )
+
     # 11) 소니 AVCHD 폴더 구조 (.MTS만 미디어, 나머지는 관리 파일)
     avchd = root / "sony_card" / "PRIVATE" / "AVCHD" / "BDMV"
     _video(avchd / "STREAM" / "00000.MTS", "blue", None, fmt="mpegts")
