@@ -1,0 +1,29 @@
+#!/bin/sh
+# 커밋 직전 자동 검사 (2중 잠금).
+# 사진·동영상·사이드카·DB·로그 파일, 5MB 초과 파일이 커밋에 들어 있으면 커밋을 거부한다.
+# 예외: tests/fixtures/generated/ (스크립트로 만든 가짜 샘플)
+
+BLOCK_EXT='jpg|jpeg|png|heic|heif|webp|gif|bmp|tif|tiff|cr2|cr3|nef|arw|orf|rw2|raf|dng|mp4|mov|m4v|3gp|avi|mts|m2ts|mkv|xmp|thm|aae|lrv|db|db-wal|db-shm|log|partial'
+MAX_BYTES=5242880
+
+# 한글·공백이 든 파일명도 그대로 읽도록 quotepath 끄고 한 줄씩 처리
+bad=$(git -c core.quotepath=false diff --cached --name-only --diff-filter=ACMR | while IFS= read -r f; do
+  case "$f" in
+    tests/fixtures/generated/*) continue ;;
+  esac
+  if printf '%s\n' "$f" | grep -Eiq "\.(${BLOCK_EXT})$"; then
+    printf '  [차단된 형식] %s\n' "$f"
+    continue
+  fi
+  size=$(git cat-file -s ":$f" 2>/dev/null || echo 0)
+  if [ "$size" -gt "$MAX_BYTES" ]; then
+    printf '  [5MB 초과] %s\n' "$f"
+  fi
+done)
+
+if [ -n "$bad" ]; then
+  printf '\n커밋 거부: 공개 저장소에 올리면 안 되는 파일이 있습니다.\n%s\n\n' "$bad"
+  printf '해결: git restore --staged <파일> 로 커밋 대상에서 빼 주세요.\n\n'
+  exit 1
+fi
+exit 0

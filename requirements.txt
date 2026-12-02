@@ -1,0 +1,10 @@
+# 웹 서버 (로컬 타임라인 화면)
+fastapi==0.165.0
+uvicorn==0.55.0
+# ExifTool을 파이썬에서 -stay_open 모드로 쓰기 위한 연결 라이브러리
+PyExifTool==0.5.6
+# 이미지 처리(썸네일) + HEIC 지원
+pillow==13.0.0
+pillow-heif==1.9.0
+# 테스트
+pytest==9.2.0

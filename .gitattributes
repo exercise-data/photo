@@ -1,0 +1,5 @@
+# 텍스트 파일 줄바꿈은 git이 자동 관리
+* text=auto
+# hook 스크립트는 반드시 LF (CRLF면 sh에서 오동작)
+.githooks/* text eol=lf
+*.sh text eol=lf

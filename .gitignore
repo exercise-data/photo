@@ -1,0 +1,59 @@
+# ── Python / 개발 환경 ─────────────────────────────
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+build/
+dist/
+*.spec
+
+# ── 외부 도구 (설치 안내만, 실행파일은 올리지 않음) ──
+tools/*.exe
+tools/*/
+
+# ── 프로그램 데이터 (DB·로그·썸네일·임시 파일) ─────
+.photoarchive/
+*.db
+*.db-wal
+*.db-shm
+*.log
+*.partial
+
+# ── 개인 테스트 샘플 (통째로 제외) ─────────────────
+tests/fixtures_private/
+
+# ── 사진·동영상·사이드카: 저장소 전체에서 차단 ──────
+# (대소문자 모두 막기 위해 [Jj] 형태 사용)
+*.[Jj][Pp][Gg]
+*.[Jj][Pp][Ee][Gg]
+*.[Pp][Nn][Gg]
+*.[Hh][Ee][Ii][Cc]
+*.[Hh][Ee][Ii][Ff]
+*.[Ww][Ee][Bb][Pp]
+*.[Gg][Ii][Ff]
+*.[Bb][Mm][Pp]
+*.[Tt][Ii][Ff]
+*.[Tt][Ii][Ff][Ff]
+*.[Cc][Rr]2
+*.[Cc][Rr]3
+*.[Nn][Ee][Ff]
+*.[Aa][Rr][Ww]
+*.[Oo][Rr][Ff]
+*.[Rr][Ww]2
+*.[Rr][Aa][Ff]
+*.[Dd][Nn][Gg]
+*.[Mm][Pp]4
+*.[Mm][Oo][Vv]
+*.[Mm]4[Vv]
+*.3[Gg][Pp]
+*.[Aa][Vv][Ii]
+*.[Mm][Tt][Ss]
+*.[Mm]2[Tt][Ss]
+*.[Mm][Kk][Vv]
+*.[Xx][Mm][Pp]
+*.[Tt][Hh][Mm]
+*.[Aa][Aa][Ee]
+*.[Ll][Rr][Vv]
+
+# 예외: 스크립트로 만든 가짜 샘플만 허용
+!tests/fixtures/generated/**
