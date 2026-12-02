@@ -75,8 +75,11 @@ PhotoArchive/
 │  ├─ backup.py          # 백업 드라이브로 한 방향 복사
 │  ├─ verify.py          # 보관 상태 점검(해시 재검증), 격리·복원
 │  ├─ thumbnails.py      # 썸네일 생성·캐시 (드라이브 + PC 캐시)
-│  ├─ api.py             # FastAPI 라우트
-│  └─ static/            # index.html, app.js, style.css
+│  ├─ api.py             # FastAPI 라우트 (타임라인·그림·동영상)
+│  ├─ api_manage.py      # 관리 화면 API (드라이브·폴더 선택·가져오기 작업·설정)
+│  ├─ tasks.py           # 뒤에서 도는 작업 하나 + 진행률·일시정지·취소
+│  ├─ settings.py        # 설정 (PC 데이터 폴더의 settings.json)
+│  └─ static/            # index.html, app.js(타임라인), screens.js(가져오기·드라이브·설정·도움말), style.css
 ├─ tools/                # exiftool.exe, ffmpeg.exe (git에 올리지 않음, 설치 안내만)
 ├─ tests/
 │  ├─ fixture_factory.py # 가짜 샘플 생성기 (테스트 때 개발 폴더 밖 임시 폴더에 생성, 기대 결과 포함)
@@ -181,7 +184,7 @@ pytest -q
 exiftool -ver
 ffmpeg -version     # ffprobe도 함께 설치됨 (동영상 정보 보충)
 
-# 기능별 명령 (Phase 5에서 화면으로 대체 예정)
+# 화면에서 모두 할 수 있음 (Phase 5). 아래 명령은 확인·문제 해결용
 python -m app.scanner <원본폴더> [--report]          # 촬영일시 표 / 기종 조사 보고서 (읽기 전용)
 python -m app.drives register <경로> --label 보관1    # 드라이브 등록 (list / activate)
 python -m app.importer --src <원본폴더> [--dry-run]   # 가져오기 (--resume 이어하기)
