@@ -307,7 +307,14 @@ async function cpPreview() {
 async function cpCreate() {
   const input = $("cp-new"), name = input.value.trim();
   if (!name) return;
-  const r = await post("/api/tags", { parent: CP.cat, name });
+  const btn = $("menu").querySelector('[data-act="cp-create"]');
+  btn.disabled = true;
+  let r;
+  try {
+    r = await post("/api/tags", { parent: CP.cat, name });
+  } finally {
+    btn.disabled = false;
+  }
   setUndo(r.undo);
   await loadClasses();
   const state = { ...CP.state }, orig = { ...CP.orig };
@@ -320,14 +327,23 @@ async function cpCreate() {
   $("cp-new").focus();
 }
 
-async function cpApply() {
-  const r = await post("/api/classify", cpBody(false));
+async function cpApply(btn) {
+  btn.disabled = true;
+  btn.textContent = "적용 중…";
+  let r;
+  try {
+    r = await post("/api/classify", cpBody(false));
+  } catch (e) {
+    btn.disabled = false;
+    btn.textContent = "적용";
+    throw e;
+  }
   hideMenu();
   setUndo(r.undo);
   const pend = r.pending.length ? ` · ${r.pending.join(", ")}은(는) 연결되면 드라이브에도 기록됩니다` : "";
   toastUndo(`${r.label}${r.changes !== r.files ? ` — 바뀐 것 ${fmtNum(r.changes)}개` : ""}${pend}`);
-  await loadClasses().catch(() => {});
-  await afterClassChange();
+  clearSel();  // 분류를 적용하면 고른 것을 푼다 (박사님 의견, 2026-12-04)
+  await Promise.all([loadClasses().catch(() => {}), afterClassChange()]);
 }
 
 const MENU = {};

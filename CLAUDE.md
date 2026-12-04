@@ -82,6 +82,7 @@ PhotoArchive/
 │  ├─ classify.py        # 분류(개인·업무 + 하위 분류) 규칙·동기화·되돌리기 기록
 │  ├─ listing.py         # 타임라인 목록 조건(필터)·순서 (화면 목록과 '고른 범위' 풀이 공통)
 │  ├─ export.py          # 내보내기 (고른 사진을 지정 폴더로 복사)
+│  ├─ drive_writer.py    # 분류를 보관 드라이브에 뒤에서 기록 (외장하드를 기다리지 않게)
 │  ├─ tasks.py           # 뒤에서 도는 작업 하나 + 진행률·일시정지·취소
 │  ├─ settings.py        # 설정 (PC 데이터 폴더의 settings.json)
 │  └─ static/            # index.html, app.js(타임라인), screens.js(가져오기·드라이브·설정·도움말), classify.js(고르기·분류·내보내기), style.css

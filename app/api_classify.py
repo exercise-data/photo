@@ -34,7 +34,6 @@ from app.classify import (
     split_tags,
     stamp,
 )
-from app.db import open_library
 from app.export import check as export_check
 from app.export import collect, forbidden_reason, source_roots
 from app.export import run as export_run
@@ -163,16 +162,7 @@ def add_classify_routes(app: FastAPI, state: AppState, runner: TaskRunner) -> No
             if d is None or d.role != "storage":
                 pending.append(cat.drive_label(did))
                 continue
-            try:
-                lib = open_library(d.root, did)
-                try:
-                    with lib:
-                        merge_tags(lib, tags)
-                        lib.executemany("UPDATE files SET category=?, tags=?, class_at=? WHERE sha256=? AND class_at < ?", params)
-                finally:
-                    lib.close()
-            except (OSError, sqlite3.Error):  # 그 사이 드라이브를 뺀 경우: 다음 연결 때 옮겨 적는다
-                pending.append(d.label)
+            state.writer.put(did, tags, params)  # 드라이브에는 뒤에서 적는다 (외장하드를 기다리지 않음)
         state.save_copies_later()
         return pending
 
@@ -181,15 +171,7 @@ def add_classify_routes(app: FastAPI, state: AppState, runner: TaskRunner) -> No
         with cat.conn:
             merge_tags(cat.conn, [row])
         for d in storage_connected():
-            try:
-                lib = open_library(d.root, d.drive_id)
-                try:
-                    with lib:
-                        merge_tags(lib, [row])
-                finally:
-                    lib.close()
-            except (OSError, sqlite3.Error):
-                pass  # 다음 연결 때 통합 목록에서 옮겨 적는다
+            state.writer.put(d.drive_id, [row])  # 뒤에서 적는다. 못 적으면 다음 연결 때 통합 목록에서 옮겨 적는다
         state.save_copies_later()
 
     def open_catalog() -> Catalog:

@@ -29,6 +29,7 @@ from app.api_manage import add_manage_routes
 from app.catalog import Catalog, connect, pc_catalog_path, read_catalog
 from app.config import app_data_dir, find_tool
 from app.classify import UndoStack, live_tags, split_tags
+from app.drive_writer import DriveWriter
 from app.drives import DriveInfo, find_drives
 from app.listing import ListFilter, page
 from app.tasks import TaskRunner
@@ -80,6 +81,7 @@ class AppState:
         self._thumb_running = False
         self._thumb_again = False
         self.undo = UndoStack()  # 분류 되돌리기 기록 (프로그램을 끄면 비워짐)
+        self.writer = DriveWriter(lambda: self.drives)  # 보관 드라이브에 분류를 뒤에서 적는 일꾼
         self._copies_timer: threading.Timer | None = None
         self._copies_lock = threading.Lock()
         self.copies_dirty = False
@@ -226,6 +228,7 @@ def create_app(extra_paths: list[Path] | tuple = (), background: bool = True) ->
         state.stop.set()
         if state._copies_timer is not None:
             state._copies_timer.cancel()
+        state.writer.close(timeout=20)  # 드라이브에 아직 못 적은 분류를 마저 적고 닫기
         state.save_copies_now(wait=5)  # 아직 저장 못 한 분류 변경을 드라이브 사본에도
         runner.cancel()  # 가져오기 중이면 파일 사이에서 안전하게 멈춤 (이어하기 가능)
         if runner.thread is not None:

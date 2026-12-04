@@ -23,9 +23,10 @@ def now_iso() -> str:
     return datetime.now().isoformat(timespec="seconds")
 
 
-def _connect(path: Path) -> sqlite3.Connection:
+def _connect(path: Path, shared: bool = False) -> sqlite3.Connection:
+    """shared=True: 여러 스레드가 (차례로) 같은 연결을 쓴다 — 쓰는 쪽이 순서를 지킨다(drive_writer)."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(path, timeout=30)  # 다른 작업이 쓰는 중이면 잠깐 기다린다
+    conn = sqlite3.connect(path, timeout=30, check_same_thread=not shared)  # 다른 작업이 쓰는 중이면 잠깐 기다린다
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA synchronous=FULL")  # 전원 차단에 대비해 기록마다 디스크까지 확실히
@@ -138,9 +139,9 @@ def backup_before_upgrade(conn: sqlite3.Connection, path: Path, old_version: int
     return dest
 
 
-def open_library(drive_root: Path, drive_id: str) -> sqlite3.Connection:
+def open_library(drive_root: Path, drive_id: str, shared: bool = False) -> sqlite3.Connection:
     path = library_path(drive_root)
-    conn = _connect(path)
+    conn = _connect(path, shared)
     old = schema_version(conn)
     if old is not None and old < LIBRARY_SCHEMA_VERSION:
         backup_before_upgrade(conn, path, old)

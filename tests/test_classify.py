@@ -63,7 +63,9 @@ def classify(client, ids, action, **kw):
     return r.json()
 
 
-def lib_classes(root: Path) -> dict[str, tuple[str, str]]:
+def lib_classes(client, root: Path) -> dict[str, tuple[str, str]]:
+    """보관 드라이브의 library.db에 적힌 분류 (드라이브에는 뒤에서 적으므로 먼저 다 적히기를 기다린다)."""
+    assert client.app.state.photo.writer.flush()
     conn = sqlite3.connect(library_path(root))
     try:
         return {r[0]: (r[1], r[2]) for r in conn.execute("SELECT sha256, category, tags FROM files")}
@@ -163,7 +165,7 @@ def test_classify_filter_and_undo(client, env):
     assert {t["name"]: t["n"] for t in cls["tags"]} == {"가족": 0, "강의": 2, "연구": 2}
 
     # 보관 드라이브의 library.db에도 같은 분류 (드라이브만 다른 PC에 꽂아도 유지)
-    lib = lib_classes(env["d1"].root)
+    lib = lib_classes(client, env["d1"].root)
     assert lib[two[0]] == ("work", join_tags([lecture, research]))
     detail = client.get(f"/api/item/{two[0]}").json()
     assert detail["category"] == "work" and {t["name"] for t in detail["tags"]} == {"강의", "연구"}
@@ -172,7 +174,7 @@ def test_classify_filter_and_undo(client, env):
     pv = client.post("/api/classify", json={"sel": {"ids": two}, "action": "set_category", "category": "personal",
                                             "preview": True}, headers=H).json()
     assert (pv["dropped_files"], pv["dropped_tags"]) == (2, 4)
-    assert items(client, cat="work") and lib_classes(env["d1"].root)[two[0]][0] == "work"  # 미리보기는 바꾸지 않음
+    assert items(client, cat="work") and lib_classes(client, env["d1"].root)[two[0]][0] == "work"  # 미리보기는 바꾸지 않음
     classify(client, two, "set_category", category="personal")
     assert all(i["category"] == "personal" and i["tags"] == [] for i in items(client) if i["id"] in two)
 
@@ -182,7 +184,7 @@ def test_classify_filter_and_undo(client, env):
     client.post("/api/undo", headers=H)  # 3번째 사진 업무로 → 취소
     client.post("/api/undo", headers=H)  # 연구 붙이기 → 취소
     assert [t["name"] for t in client.get(f"/api/item/{two[0]}").json()["tags"]] == ["강의"]
-    assert lib_classes(env["d1"].root)[two[0]] == ("work", join_tags([lecture]))
+    assert lib_classes(client, env["d1"].root)[two[0]] == ("work", join_tags([lecture]))
     assert items(client, cat="work").__len__() == 2
 
 
@@ -242,11 +244,11 @@ def test_disconnected_drive_synced_on_connect(client, env):
         r = classify(client, ids2, "set_category", category="work")
         assert r["pending"] == ["보관2"]  # 연결되면 옮겨 적는다
         assert {i["category"] for i in items(client, drive=d2.drive_id)} == {"work"}  # 통합 목록에는 바로
-        assert set(c for c, _ in lib_classes(moved).values()) == {"personal"}      # 드라이브는 아직
+        assert set(c for c, _ in lib_classes(client, moved).values()) == {"personal"}      # 드라이브는 아직
     finally:
         moved.rename(d2.root)
     client.post("/api/refresh", headers=H)
-    assert set(c for c, _ in lib_classes(d2.root).values()) == {"work"}
+    assert set(c for c, _ in lib_classes(client, d2.root).values()) == {"work"}
 
 
 def test_classification_restored_when_pc_catalog_lost(client, env):
@@ -358,3 +360,21 @@ def test_apply_with_summary_and_single_undo(client):
     # 다른 상위의 하위 분류는 적용할 수 없다
     bad = {"sel": {"ids": ids}, "action": "apply", "category": "personal", "add": [lecture]}
     assert client.post("/api/classify", json=bad, headers=H).status_code == 400
+
+
+def test_drive_writes_in_background(client, env):
+    """분류 변경은 통합 목록에 바로, 드라이브에는 뒤에서 — 그리고 결국 같아진다 (열어 둔 DB는 쉬면 닫힌다)."""
+    from app import drive_writer
+
+    lecture = tag(client, "work", "강의")
+    ids = [i["id"] for i in items(client, drive=env["d1"].drive_id)]
+    for _ in range(3):  # 잇단 변경
+        classify(client, ids, "add_tag", tag=lecture)
+        classify(client, ids, "remove_tag", tag=lecture)
+    classify(client, ids, "add_tag", tag=lecture)
+    assert all(v == ("work", join_tags([lecture])) for v in lib_classes(client, env["d1"].root).values())
+    writer = client.app.state.photo.writer
+    assert writer._conns  # 잇단 변경 동안은 열어 둔 채로
+    writer._q.put(None)  # 일꾼을 멈추면 열어 둔 DB를 닫는다 (쉬는 시간이 지난 것과 같은 정리)
+    writer._thread.join(5)
+    assert not writer._conns and drive_writer.IDLE_CLOSE > 0
