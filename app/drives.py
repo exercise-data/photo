@@ -17,6 +17,8 @@ import os
 import shutil
 import string
 import sys
+import threading
+import time
 import uuid
 from dataclasses import asdict, dataclass
 from datetime import datetime
@@ -134,19 +136,67 @@ def read_drive(root: Path) -> DriveInfo | None:
         return None
 
 
-def find_drives(extra_paths: list[Path] | tuple = ()) -> list[DriveInfo]:
+# 응답하지 않는 드라이브 (외장하드가 USB 문제로 멈추면 파일 읽기가 몇 분씩 끝나지 않는다. 2026-12 실제로 겪음).
+# 신분증 읽기를 따로 돌려 PROBE_SECONDS 안에 끝나지 않으면 이번에는 '연결 안 됨'으로 치고 나머지 드라이브로 계속한다.
+# 멈춘 읽기가 아직 끝나지 않았으면 그 드라이브는 다시 기다리지 않고 바로 건너뛴다(멈춘 읽기를 쌓지 않음).
+PROBE_SECONDS = 5.0
+_probe_lock = threading.Lock()
+_stuck: dict[str, threading.Thread] = {}  # 루트(normcase) → 아직 끝나지 않은 신분증 읽기
+
+
+def unresponsive_roots() -> list[str]:
+    """지금 응답하지 않는(신분증 읽기가 끝나지 않은) 드라이브 루트들."""
+    with _probe_lock:
+        for key, t in list(_stuck.items()):
+            if not t.is_alive():
+                del _stuck[key]
+        return sorted(_stuck)
+
+
+def _probe(roots: list[Path], timeout: float) -> dict[str, DriveInfo | None]:
+    """여러 루트의 신분증을 동시에 읽는다. timeout 안에 끝나지 않은 루트는 결과에서 빠지고 '응답 없음'으로 남는다."""
+    results: dict[str, DriveInfo | None] = {}
+    threads: dict[str, threading.Thread] = {}
+    with _probe_lock:
+        for root in roots:
+            key = os.path.normcase(str(root))
+            old = _stuck.get(key)
+            if old is not None and old.is_alive():
+                continue  # 지난번 읽기가 아직 멈춰 있음 → 이번에도 건너뜀
+            _stuck.pop(key, None)
+
+            def work(r=root, k=key):
+                results[k] = read_drive(r)
+
+            t = threading.Thread(target=work, name=f"probe {root}", daemon=True)
+            threads[key] = t
+            t.start()
+    deadline = time.monotonic() + timeout
+    for key, t in threads.items():
+        t.join(max(0.0, deadline - time.monotonic()))
+        if t.is_alive():
+            with _probe_lock:
+                _stuck[key] = t
+    return results
+
+
+def find_drives(extra_paths: list[Path] | tuple = (), timeout: float | None = None) -> list[DriveInfo]:
     """연결된 드라이브 루트 + 추가 경로(통합 목록에 기록된 마지막 위치 등)에서 신분증을 찾는다.
 
-    같은 drive_id가 여러 곳에서 보이면 처음 찾은 것만 쓴다.
+    같은 drive_id가 여러 곳에서 보이면 처음 찾은 것만 쓴다(드라이브 문자 순 → 추가 경로 순).
+    응답하지 않는 드라이브는 건너뛴다 (unresponsive_roots()로 알 수 있음).
     """
-    found: dict[str, DriveInfo] = {}
+    roots: list[Path] = []
     seen: set[str] = set()
     for root in [*drive_roots(), *(Path(p) for p in extra_paths)]:
         key = os.path.normcase(str(root))
-        if key in seen:
-            continue
-        seen.add(key)
-        info = read_drive(root)
+        if key not in seen:
+            seen.add(key)
+            roots.append(root)
+    results = _probe(roots, PROBE_SECONDS if timeout is None else timeout)
+    found: dict[str, DriveInfo] = {}
+    for root in roots:
+        info = results.get(os.path.normcase(str(root)))
         if info and info.drive_id not in found:
             found[info.drive_id] = info
     return list(found.values())

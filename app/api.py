@@ -31,7 +31,7 @@ from app.catalog import Catalog, connect, pc_catalog_path, read_catalog
 from app.config import app_data_dir, find_tool
 from app.classify import UndoStack, live_tags, split_tags
 from app.drive_writer import DriveWriter
-from app.drives import DriveInfo, find_drives
+from app.drives import DriveInfo, find_drives, unresponsive_roots
 from app.listing import ListFilter, page
 from app.tasks import TaskRunner
 from app.thumbnails import ThumbnailError, ThumbnailMaker, drive_thumb_path, generate_for_drive, pc_thumb_path
@@ -348,11 +348,15 @@ def create_app(extra_paths: list[Path] | tuple = (), background: bool = True) ->
             active = conn.execute("SELECT value FROM meta WHERE key='active_drive_id'").fetchone()
         finally:
             conn.close()
+        stuck = set(unresponsive_roots())  # 응답 없는 드라이브: 마지막 위치가 그 루트인 등록 드라이브로 표시
         return {
             "version": state.version,
             "drives": [{"drive_id": d["drive_id"], "label": d["label"], "role": d["role"],
                         "connected": d["drive_id"] in state.drives, "files": counts.get(d["drive_id"], 0),
-                        "active": active is not None and d["drive_id"] == active[0]} for d in drives],
+                        "active": active is not None and d["drive_id"] == active[0],
+                        "unresponsive": d["drive_id"] not in state.drives and bool(d["last_path"])
+                        and os.path.normcase(str(d["last_path"])) in stuck} for d in drives],
+            "unresponsive": sorted(stuck),
             "thumbs": dict(state.thumbs),
             "tools": {name: find_tool(name) is not None for name in ("exiftool", "ffmpeg")},
             "task": runner.task.to_dict() if runner.task else None,

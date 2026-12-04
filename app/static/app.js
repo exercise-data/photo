@@ -410,9 +410,11 @@ function applyStatus(st) {
   box.innerHTML = "";
   for (const d of st.drives) {
     const c = document.createElement("span");
-    c.className = "chip" + (d.connected ? " on" : "");
-    c.title = `${d.role === "storage" ? "보관" : "백업"} 드라이브 · ${d.connected ? "연결됨" : "연결 안 됨"} · ${fmtNum(d.files)}개`;
-    c.innerHTML = `<span class="dot"></span>${esc(d.label)} <small>${d.connected ? "연결됨" : "미연결"}</small>`
+    c.className = "chip" + (d.connected ? " on" : d.unresponsive ? " stuck" : "");
+    c.title = `${d.role === "storage" ? "보관" : "백업"} 드라이브 · `
+      + (d.connected ? "연결됨" : d.unresponsive ? "꽂혀 있지만 응답하지 않습니다. 케이블·전원·USB 포트를 확인하세요 (다시 응답하면 자동으로 연결됩니다)"
+        : "연결 안 됨") + ` · ${fmtNum(d.files)}개`;
+    c.innerHTML = `<span class="dot"></span>${esc(d.label)} <small>${d.connected ? "연결됨" : d.unresponsive ? "응답 없음" : "미연결"}</small>`
       + (d.active ? ' <span class="active">사용 중</span>' : "");
     box.appendChild(c);
   }
