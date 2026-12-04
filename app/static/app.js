@@ -24,6 +24,7 @@ const canvas = $("canvas");
 
 const S = {
   order: localStorage.getItem("order") || "asc", type: "", drive: "", review: false,
+  cat: "", tags: [],     // 분류 필터 (classify.js)
   days: [], sections: [], total: 0, cols: 2, tile: TARGET,
   pages: new Map(),      // 페이지 번호 → 항목 배열 (null이면 받아오는 중)
   gen: 0,                // 조건이 바뀌면 1씩 → 늦게 도착한 예전 응답은 버림
@@ -64,6 +65,8 @@ function query(extra = {}) {
   if (S.type) p.set("type", S.type);
   if (S.review) p.set("review", "true");
   if (S.drive) p.set("drive", S.drive);
+  if (S.cat) p.set("cat", S.cat);
+  if (S.tags.length) p.set("tags", S.tags.join(","));
   return p.toString();
 }
 
@@ -194,10 +197,13 @@ function placeHead(s) {
   if (!el) {
     el = document.createElement("div");
     el.className = "day-head";
-    el.innerHTML = `${esc(dayLabel(s.day))} <small>${fmtNum(s.n)}개</small>`;
+    el.dataset.start = s.start;
+    el.dataset.end = s.start + s.n;
+    el.innerHTML = `<button class="tick" type="button" title="이 날짜 전체 고르기"></button>${esc(dayLabel(s.day))} <small>${fmtNum(s.n)}개</small>`;
     canvas.appendChild(el);
     S.nodes.set(key, el);
   }
+  el.classList.toggle("on", C.sel.covers(s.start, s.start + s.n));
   el.style.top = s.top + "px";
   el.style.height = HEAD + "px";
   return key;
@@ -214,6 +220,7 @@ function placeTile(idx, x, y) {
     S.nodes.set(key, el);
   }
   el.style.cssText = `left:${x}px;top:${y}px;width:${S.tile}px;height:${S.tile}px`;
+  el.classList.toggle("sel", C.sel.has(idx));
   if (!el.dataset.id) {
     const it = itemAt(idx);
     if (it) fillTile(el, it, idx);
@@ -242,6 +249,17 @@ function fillTile(el, it, idx) {
   img.onerror = () => { el.classList.add("nothumb"); S.missing.add(idx); };
   img.src = "/thumb/" + it.id;
   el.appendChild(img);
+  const tick = document.createElement("span");
+  tick.className = "tick";
+  tick.title = "고르기 (Ctrl+클릭)";
+  el.appendChild(tick);
+  if (it.category === "work") {
+    const names = it.tags.map((id) => tagById(id)?.name).filter(Boolean);
+    badge(el, "work", "업무");
+    el.title += ` · 업무${names.length ? " › " + names.join(", ") : ""}`;
+  } else if (it.tags.length) {
+    el.title += " · 개인 › " + it.tags.map((id) => tagById(id)?.name).filter(Boolean).join(", ");
+  }
   if (it.media_type === "video") badge(el, "dur", "▶ " + (it.duration_sec ? fmtDur(it.duration_sec) : ""));
   if (offline) badge(el, "drive", drive.label);
   if (it.date_source === "mtime" || it.date_source === "unknown") badge(el, "date", "날짜?");
@@ -291,11 +309,13 @@ async function itemAsync(idx) {
   return arr ? arr[idx % PAGE] : null;
 }
 
-async function loadDays(keepPosition = false) {
+// keepSel: 목록 모양(날짜별 개수)이 그대로면 고른 것을 유지한다 (분류만 바뀐 경우 등)
+async function loadDays(keepPosition = false, keepSel = false) {
   const anchor = keepPosition ? firstVisibleIndex() : 0;
   const gen = ++S.gen;
   const data = await getJSON("/api/days?" + query());
   if (gen !== S.gen) return;
+  if (!(keepSel && JSON.stringify(data.days) === JSON.stringify(S.days))) { C.sel.clear(); C.anchor = null; }
   S.days = data.days;
   S.total = data.total;
   S.pages.clear();
@@ -307,13 +327,14 @@ async function loadDays(keepPosition = false) {
   $("summary").textContent = `${fmtNum(S.total)}개`;
   showEmpty();
   render();
+  selChanged();
 }
 
 function showEmpty() {
   const e = $("empty");
   e.hidden = S.total > 0;
   if (S.total > 0) return;
-  const filtered = S.type || S.review || S.drive;
+  const filtered = S.type || S.review || S.drive || S.cat || S.tags.length;
   const hasStorage = [...S.drives.values()].some((d) => d.role === "storage");
   e.innerHTML = filtered
     ? "조건에 맞는 항목이 없습니다."
@@ -348,14 +369,15 @@ function buildMonths() {
       nav.appendChild(h);
     }
     const a = document.createElement("a");
-    a.innerHTML = `<span>${s.day ? Number(s.day.slice(5, 7)) + "월" : "날짜 미확인"}</span><small>${fmtNum(s.n)}</small>`;
-    a.onclick = () => {
+    a.innerHTML = `<i class="mpick" title="이 달 전체 고르기"></i><span>${s.day ? Number(s.day.slice(5, 7)) + "월" : "날짜 미확인"}</span><small>${fmtNum(s.n)}</small>`;
+    a.onclick = (e) => {
+      if (e.target.closest(".mpick")) { monthPick(S.monthLinks.find((m) => m.el === a)); return; }
       S.pinnedYm = ym;
       scroller.scrollTop = s.top;
       highlightMonth();
     };
     nav.appendChild(a);
-    last = { ym, n: s.n, el: a, top: s.top };
+    last = { ym, n: s.n, el: a, top: s.top, start: s.start };
     S.monthLinks.push(last);
   }
 }
@@ -405,6 +427,7 @@ function applyStatus(st) {
   $("job").textContent = jobText(st.task)
     || (t.running && t.total ? `썸네일 만드는 중 (${t.drive}) ${fmtNum(t.done)}/${fmtNum(t.total)}` : "");
   onStatus(st);  // screens.js: 알림 막대·화면 갱신
+  onClassStatus(st);  // classify.js: 되돌리기 단추·내보내기 진행
 
   if (S.version !== null && st.version !== S.version) {
     S.version = st.version;
@@ -478,7 +501,7 @@ function fillInfo(d) {
     if (note) dd.append(el("div", "note", note));
     dl.append(el("dt", null, k), dd);
   }
-  $("lb-info").replaceChildren(dl);
+  $("lb-info").replaceChildren(el("h4", null, "분류"), classEditor(d), dl);
 }
 
 function setInfoVisible(on) {
@@ -558,6 +581,7 @@ function closeLightbox() {
   LB.idx = -1;
   LB.token++;
   scroller.focus();
+  if (C.dirty) { C.dirty = false; loadDays(true, !(S.cat || S.tags.length)); }
 }
 
 // ── 조작 연결 ───────────────────────────────────────────
@@ -566,8 +590,11 @@ function bindUI() {
   scroller.addEventListener("scroll", scheduleRender, { passive: true });
   canvas.addEventListener("click", (e) => {
     const t = e.target.closest(".tile");
-    if (t) openLightbox(Number(t.dataset.idx));
+    if (t) { if (!tileClick(e, Number(t.dataset.idx))) openLightbox(Number(t.dataset.idx)); return; }
+    const h = e.target.closest(".day-head");
+    if (h && e.target.closest(".tick")) headClick(h);
   });
+  canvas.addEventListener("mousedown", (e) => { if (e.shiftKey) e.preventDefault(); });  // Shift+클릭 때 글자 선택 막기
 
   let lastWidth = 0;
   new ResizeObserver(() => {
@@ -601,7 +628,7 @@ function bindUI() {
   $("lb-default").onclick = () => LB.item && post("/api/open-default/" + LB.item.id).catch((e) => toast(e.message));
 
   document.addEventListener("keydown", (e) => {
-    if ($("lightbox").hidden) return;
+    if ($("lightbox").hidden || !$("modal").hidden) return;
     if (e.key === "Escape") closeLightbox();
     else if (e.key === "ArrowLeft") { e.preventDefault(); showAt(LB.idx - 1); }
     else if (e.key === "ArrowRight") { e.preventDefault(); showAt(LB.idx + 1); }
@@ -613,6 +640,7 @@ async function init() {
   bindUI();
   try {
     await initScreens();  // screens.js: 설정(기본 정렬)·화면 전환
+    await initClassify().catch((e) => toast(e.message));  // classify.js: 분류 목록·고르기·되돌리기
     applyStatus(await getJSON("/api/status"));
     await loadDays();
   } catch (e) {

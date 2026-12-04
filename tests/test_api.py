@@ -17,7 +17,7 @@ from fastapi.testclient import TestClient
 from PIL import Image
 
 from app import api
-from app.catalog import Catalog, connect, pc_catalog_path
+from app.catalog import CATALOG_SCHEMA_VERSION, Catalog, connect, pc_catalog_path
 from app.drives import read_drive, register_drive
 from app.importer import start_import
 from app.main import pick_port
@@ -341,7 +341,7 @@ def test_old_pc_catalog_is_upgraded(tmp_path, register, generated_samples):
     missing = session.catalog.conn.execute("SELECT COUNT(*) FROM files WHERE original_name IS NULL").fetchone()[0]
     version = session.catalog.conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0]
     session.catalog.close()
-    assert missing == 0 and version == "2"
+    assert missing == 0 and version == str(CATALOG_SCHEMA_VERSION)
 
 
 # ── 실행 진입점 ─────────────────────────────────────────

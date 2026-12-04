@@ -3,9 +3,10 @@
    loadDays, applyStatus.  화면 전환은 주소의 # 뒤 (#/import, #/drives …)로 한다. */
 "use strict";
 
-const VIEWS = ["timeline", "import", "drives", "settings", "help"];
+const VIEWS = ["timeline", "import", "drives", "classes", "settings", "help"];
 const TASK_MS = 700;  // 작업 진행 중 진행률 확인 주기
-const KIND_KO = { survey: "기종 조사", preview: "미리보기", import: "가져오기", resume: "이어하기" };
+const KIND_KO = { survey: "기종 조사", preview: "미리보기", import: "가져오기", resume: "이어하기", export: "내보내기" };
+const importTask = (t) => (t && t.kind !== "export" ? t : null);  // 가져오기 화면이 보여 줄 작업 (내보내기는 classify.js가)
 const PHASE_KO = { analyze: "파일 정보 읽는 중", check: "중복 확인 중", copy: "복사 중" };
 const ROLE_KO = { storage: "보관", backup: "백업" };
 const TOOL_INFO = {
@@ -136,8 +137,9 @@ function onStatus(st) {
   renderBanners();
   renderTarget();
   updateStartButton();
-  if (st.task && (!UI.task || st.task.id !== UI.task.id || st.task.status !== UI.task.status)) taskChanged(st.task);
-  if (isRunning(st.task) && UI.view === "import") taskLoop();
+  const it = importTask(st.task);
+  if (it && (!UI.task || it.id !== UI.task.id || it.status !== UI.task.status)) taskChanged(it);
+  if (isRunning(it) && UI.view === "import") taskLoop();
   const key = st.drives.map((d) => [d.drive_id, d.connected, d.label, d.active, d.files].join(",")).join("|");
   if (key !== UI.drivesKey) {
     UI.drivesKey = key;
@@ -161,7 +163,8 @@ async function taskLoop() {  // 가져오기 화면에서 작업이 끝날 때�
   UI.taskLooping = true;
   try {
     for (;;) {
-      const t = (await getJSON("/api/task")).task;
+      const t = importTask((await getJSON("/api/task")).task);
+      if (!t) break;
       taskChanged(t);
       if (!isRunning(t) || UI.view !== "import") break;
       await sleep(TASK_MS);
@@ -833,6 +836,12 @@ function buildHelp() {
       <li><a href="#/drives">드라이브</a> 화면에서 사진을 정리해 넣을 외장하드를 <b>보관 드라이브</b>로 등록합니다.</li>
       <li><a href="#/import">가져오기</a> 화면에서 SD카드나 사진 폴더를 고르고 <b>미리보기</b>로 확인한 뒤 <b>가져오기 시작</b>을 누릅니다.</li>
       <li><a href="#/">타임라인</a>에서 모든 사진·동영상을 찍은 순서대로 봅니다.</li></ol></div>
+    <div class="card"><h2>개인·업무로 나누기와 내보내기</h2><ul>
+      <li>가져온 사진은 모두 '개인'으로 들어옵니다. <a href="#/classes">분류</a> 화면에서 하위 분류(예: 업무 › 강의)를 만들고,
+        타임라인에서 여러 장을 고른 뒤 아래 막대로 분류합니다. 분류는 표시일 뿐이라 파일과 폴더는 바뀌지 않습니다.</li>
+      <li>잘못 바꾸면 위쪽 <b>↶ 되돌리기</b>(Ctrl+Z)로 취소합니다.</li>
+      <li><b>내보내기</b>는 고른 사진을 다른 폴더(예: 강의 자료 폴더)로 <b>복사</b>합니다. 보관 드라이브의 사진은 그대로이고,
+        받는 폴더의 기존 파일은 덮어쓰지 않습니다. 보관·백업 드라이브 안이나 원본 폴더로는 내보낼 수 없습니다.</li></ul></div>
     <div class="card"><h2>안드로이드 폰 사진 가져오기</h2>
       <p>폰은 PC에 연결해도 일반 드라이브(E:, F:)처럼 보이지 않아서(MTP 방식) 이 프로그램이 직접 읽지 않습니다.
         먼저 PC로 복사한 뒤 가져옵니다.</p>
@@ -876,6 +885,7 @@ function route() {
     if (view === "import") enterImport();
     else if (view === "drives") enterDrives();
     else if (view === "settings") enterSettings().catch((e) => toast(e.message));
+    else if (view === "classes") enterClasses();
     else scroller.focus();
   } catch (e) {
     toast(e.message);
@@ -900,7 +910,7 @@ async function initScreens() {
       await loadUnfinished();
     },
   });
-  $("job").addEventListener("click", () => { if (isRunning(UI.status?.task)) location.hash = "#/import"; });
+  $("job").addEventListener("click", () => { if (isRunning(importTask(UI.status?.task))) location.hash = "#/import"; });
   try {
     UI.settings = await getJSON("/api/settings");
     if (!localStorage.getItem("order")) setOrder(UI.settings.default_order, false);

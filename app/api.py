@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import os
 import re
+import sqlite3
 import subprocess
 import threading
 import time
@@ -23,10 +24,13 @@ from fastapi.staticfiles import StaticFiles
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from app import __version__
+from app.api_classify import add_classify_routes
 from app.api_manage import add_manage_routes
-from app.catalog import connect, read_catalog
+from app.catalog import Catalog, connect, pc_catalog_path, read_catalog
 from app.config import app_data_dir, find_tool
+from app.classify import UndoStack, live_tags, split_tags
 from app.drives import DriveInfo, find_drives
+from app.listing import ListFilter, page
 from app.tasks import TaskRunner
 from app.thumbnails import ThumbnailError, ThumbnailMaker, drive_thumb_path, generate_for_drive, pc_thumb_path
 
@@ -34,6 +38,7 @@ STATIC_DIR = Path(__file__).resolve().parent / "static"
 VIEW_LONG_SIDE = 1600  # 브라우저가 못 여는 사진을 크게 볼 때 변환 크기
 POST_HEADER = "X-PhotoArchive"  # 화면(app.js)만 붙이는 머리글. 다른 사이트는 붙일 수 없다(브라우저가 막음)
 SHA_RE = re.compile(r"^[0-9a-f]{64}$")
+COPY_DELAY = 20  # 분류를 바꾼 뒤 드라이브의 통합 목록 사본을 새로 저장하기까지 기다리는 초 (잇단 변경을 한 번에)
 
 # 브라우저가 그대로 보여주는 형식 (그 밖의 사진은 변환, 동영상은 기본 플레이어로)
 BROWSER_IMAGE = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".gif": "image/gif",
@@ -41,14 +46,7 @@ BROWSER_IMAGE = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png
 BROWSER_VIDEO = {".mp4": "video/mp4", ".m4v": "video/mp4", ".mov": "video/mp4", ".3gp": "video/mp4"}
 OTHER_MEDIA = {".mts": "video/mp2t", ".m2ts": "video/mp2t", ".avi": "video/x-msvideo", ".mkv": "video/x-matroska"}
 
-# 타임라인 순서: 날짜 있는 항목(색인 순서 그대로) → 맨 끝에 날짜 미확인 항목
-ORDER_SQL = {
-    "asc": "ORDER BY taken_at, rel_path, drive_id",
-    "desc": "ORDER BY taken_at DESC, rel_path DESC, drive_id DESC",
-}
-UNDATED_ORDER_SQL = {"asc": "ORDER BY rel_path, drive_id", "desc": "ORDER BY rel_path DESC, drive_id DESC"}
-ITEM_COLUMNS = "sha256, drive_id, taken_at, media_type, date_source, duration_sec"
-REVIEW_SOURCES = ("mtime", "unknown")  # 날짜를 확인해 볼 필요가 있는 항목 (PRD F7.6)
+ITEM_COLUMNS = "sha256, drive_id, taken_at, media_type, date_source, duration_sec, category, tags"
 
 
 # ── 탐색기·기본 프로그램 열기 (테스트에서 바꿔 끼운다) ────────
@@ -81,6 +79,43 @@ class AppState:
         self._thumb_lock = threading.Lock()
         self._thumb_running = False
         self._thumb_again = False
+        self.undo = UndoStack()  # 분류 되돌리기 기록 (프로그램을 끄면 비워짐)
+        self._copies_timer: threading.Timer | None = None
+        self._copies_lock = threading.Lock()
+        self.copies_dirty = False
+
+    # 분류를 바꾸면 연결된 드라이브의 통합 목록 사본도 새로 저장한다 (잠시 모았다가 한 번에)
+    def save_copies_later(self, delay: float = COPY_DELAY) -> None:
+        with self._copies_lock:
+            self.copies_dirty = True
+            if self._copies_timer is not None:
+                self._copies_timer.cancel()
+            self._copies_timer = threading.Timer(delay, self.save_copies_now)
+            self._copies_timer.daemon = True
+            self._copies_timer.start()
+
+    def save_copies_now(self, wait: float = 0) -> bool:
+        """다른 작업(가져오기 등)이 통합 목록을 쓰는 중이면 나중에 다시 (가져오기가 끝날 때도 사본을 저장한다)."""
+        if not self.copies_dirty:
+            return True
+        got = self.lock.acquire(timeout=wait) if wait else self.lock.acquire(blocking=False)
+        if not got:
+            self.save_copies_later()
+            return False
+        try:
+            self.copies_dirty = False
+            cat = Catalog(pc_catalog_path())
+            try:
+                for d in list(self.drives.values()):
+                    try:
+                        cat.save_copy(d.root)
+                    except (OSError, sqlite3.Error):
+                        pass  # 그 사이 뺀 드라이브: 다음 연결 때 저장
+            finally:
+                cat.close()
+        finally:
+            self.lock.release()
+        return True
 
     # 드라이브 찾기 + 통합 목록 맞추기 (연결된 드라이브에 사본 저장)
     def refresh(self, blocking: bool = True) -> bool:
@@ -168,21 +203,6 @@ class AppState:
 # ── 통합 목록 읽기 ───────────────────────────────────────
 
 
-def _filters(type_: str | None, review: bool, drive: str | None, extra: str | None = None) -> tuple[str, list]:
-    conds, args = ([extra] if extra else []), []
-    if type_ == "photo":
-        conds.append("media_type IN ('photo', 'raw')")
-    elif type_ == "video":
-        conds.append("media_type = 'video'")
-    if review:
-        conds.append(f"date_source IN ({', '.join('?' for _ in REVIEW_SOURCES)})")
-        args += REVIEW_SOURCES
-    if drive:
-        conds.append("drive_id = ?")
-        args.append(drive)
-    return (" WHERE " + " AND ".join(conds) if conds else ""), args
-
-
 def _check_sha(sha: str) -> str:
     if not SHA_RE.match(sha):
         raise HTTPException(404, "잘못된 항목 번호")
@@ -204,6 +224,9 @@ def create_app(extra_paths: list[Path] | tuple = (), background: bool = True) ->
             state.start_thumbnails()
         yield
         state.stop.set()
+        if state._copies_timer is not None:
+            state._copies_timer.cancel()
+        state.save_copies_now(wait=5)  # 아직 저장 못 한 분류 변경을 드라이브 사본에도
         runner.cancel()  # 가져오기 중이면 파일 사이에서 안전하게 멈춤 (이어하기 가능)
         if runner.thread is not None:
             runner.thread.join(timeout=30)  # 지금 복사 중인 파일까지 마무리할 시간
@@ -250,9 +273,9 @@ def create_app(extra_paths: list[Path] | tuple = (), background: bool = True) ->
 
     @app.get("/api/days")
     def days(order: str = Query("asc", pattern="^(asc|desc)$"), type: str | None = None, review: bool = False,
-             drive: str | None = None):
+             drive: str | None = None, cat: str | None = None, tags: str | None = None):
         """날짜별 개수 (화면 배치·연/월 탐색 막대용). 날짜를 모르는 항목은 day=null로 맨 끝."""
-        where, args = _filters(type, review, drive)
+        where, args = ListFilter.parse(type, review, drive, cat, tags).where()
         direction = "DESC" if order == "desc" else ""
         conn = read_catalog()
         try:
@@ -269,32 +292,32 @@ def create_app(extra_paths: list[Path] | tuple = (), background: bool = True) ->
     @app.get("/api/items")
     def items(offset: int = Query(0, ge=0), limit: int = Query(200, ge=1, le=1000),
               order: str = Query("asc", pattern="^(asc|desc)$"), type: str | None = None, review: bool = False,
-              drive: str | None = None):
-        dated, args = _filters(type, review, drive, "taken_at IS NOT NULL")
-        undated, _ = _filters(type, review, drive, "taken_at IS NULL")
+              drive: str | None = None, cat: str | None = None, tags: str | None = None):
         conn = read_catalog()
         try:
-            rows = conn.execute(
-                f"SELECT {ITEM_COLUMNS} FROM files{dated} {ORDER_SQL[order]} LIMIT ? OFFSET ?", [*args, limit, offset]
-            ).fetchall()
-            if len(rows) < limit:  # 날짜 있는 항목이 끝나면 날짜 미확인 항목으로 이어서
-                n_dated = conn.execute(f"SELECT COUNT(*) FROM files{dated}", args).fetchone()[0]
-                rows += conn.execute(
-                    f"SELECT {ITEM_COLUMNS} FROM files{undated} {UNDATED_ORDER_SQL[order]} LIMIT ? OFFSET ?",
-                    [*args, limit - len(rows), max(0, offset - n_dated)],
-                ).fetchall()
+            rows = page(conn, ListFilter.parse(type, review, drive, cat, tags), order, offset, limit, ITEM_COLUMNS)
+            alive = set(live_tags(conn))
         finally:
             conn.close()
         return {"offset": offset, "items": [
             {"id": r["sha256"], "drive_id": r["drive_id"], "taken_at": r["taken_at"], "media_type": r["media_type"],
-             "date_source": r["date_source"], "duration_sec": r["duration_sec"]} for r in rows
+             "date_source": r["date_source"], "duration_sec": r["duration_sec"], "category": r["category"],
+             "tags": [t for t in split_tags(r["tags"]) if t in alive]} for r in rows
         ]}
 
     @app.get("/api/item/{sha}")
     def item(sha: str):
         it = locate(sha)
         ext = Path(it["rel_path"]).suffix.lower()
+        conn = read_catalog()
+        try:
+            tags = live_tags(conn)
+        finally:
+            conn.close()
         return {
+            "category": it["category"],
+            "tags": [{"id": t, "name": tags[t]["name"], "parent": tags[t]["parent"]}
+                     for t in split_tags(it["tags"]) if t in tags],
             "id": it["sha256"], "taken_at": it["taken_at"], "media_type": it["media_type"],
             "date_source": it["date_source"], "date_notes": it["date_notes"], "original_name": it["original_name"],
             "camera": " ".join(x for x in (it["camera_make"], it["camera_model"]) if x) or None,
@@ -322,6 +345,7 @@ def create_app(extra_paths: list[Path] | tuple = (), background: bool = True) ->
             "thumbs": dict(state.thumbs),
             "tools": {name: find_tool(name) is not None for name in ("exiftool", "ffmpeg")},
             "task": runner.task.to_dict() if runner.task else None,
+            "undo": (u.label if (u := state.undo.peek()) else None),
         }
 
     @app.post("/api/refresh")
@@ -384,5 +408,6 @@ def create_app(extra_paths: list[Path] | tuple = (), background: bool = True) ->
         return {"ok": True}
 
     add_manage_routes(app, state, runner)
+    add_classify_routes(app, state, runner)
     app.mount("/", StaticFiles(directory=STATIC_DIR, html=True), name="static")
     return app

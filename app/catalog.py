@@ -13,11 +13,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from app.config import APP_DIR_NAME, app_data_dir
-from app.db import ensure_columns, library_path, library_revision, now_iso, open_library
+from app.classify import has_class_columns, merge_tags, merge_with_library, read_classes, read_tags
+from app.db import backup_before_upgrade, ensure_columns, library_path, library_revision, now_iso, open_library, schema_version
 from app.drives import DriveInfo, find_drives
 
 CATALOG_FILE = "catalog.db"
-CATALOG_SCHEMA_VERSION = 2  # 2: 타임라인 정보 패널용 항목 추가 (Phase 4)
+CATALOG_SCHEMA_VERSION = 3  # 2: 타임라인 정보 패널용 항목 추가 (Phase 4), 3: 분류 (Phase 6.6)
 
 CATALOG_DDL = """
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
@@ -58,7 +59,19 @@ CREATE INDEX IF NOT EXISTS idx_catalog_size ON files(file_size);
 DROP INDEX IF EXISTS idx_catalog_taken;
 -- 타임라인 순서 그대로의 색인: 10만 장 중 어디로 건너뛰어도 전체를 다시 정렬하지 않는다
 CREATE INDEX IF NOT EXISTS idx_catalog_order ON files(taken_at, rel_path, drive_id);
+-- 하위 분류 목록 (library.db의 tags와 같은 모양)
+CREATE TABLE IF NOT EXISTS tags (
+    id         TEXT PRIMARY KEY,
+    parent     TEXT NOT NULL,
+    name       TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    deleted    INTEGER NOT NULL DEFAULT 0
+);
 """
+# 분류 칸이 생긴 뒤에 만드는 색인 (개인/업무 필터에서도 타임라인 순서 그대로)
+CATALOG_LATE_DDL = "CREATE INDEX IF NOT EXISTS idx_catalog_cat ON files(category, taken_at, rel_path, drive_id);"
+CLASS_FIELDS = ("category", "tags", "class_at")
+CLASS_DEFAULTS = {"category": "'personal'", "tags": "''", "class_at": "''"}
 
 FILE_FIELDS = (
     "drive_id", "rel_path", "sha256", "taken_at", "media_type", "file_size", "camera_make", "camera_model", "date_source",
@@ -67,7 +80,9 @@ FILE_FIELDS = (
 # 예전 판 통합 목록에 없던 열 (열 때 자동으로 붙인다)
 CATALOG_ADDED_COLUMNS = {
     "files": [("original_name", "TEXT"), ("width", "INTEGER"), ("height", "INTEGER"), ("duration_sec", "REAL"),
-              ("date_notes", "TEXT"), ("orientation", "INTEGER")],
+              ("date_notes", "TEXT"), ("orientation", "INTEGER"),
+              ("category", "TEXT NOT NULL DEFAULT 'personal'"), ("tags", "TEXT NOT NULL DEFAULT ''"),
+              ("class_at", "TEXT NOT NULL DEFAULT ''")],
 }
 DRIVE_FIELDS = ("drive_id", "role", "label", "seq", "created_at", "last_path", "last_seen_at")
 
@@ -82,7 +97,7 @@ def drive_catalog_path(drive_root: Path) -> Path:
 
 def read_catalog() -> sqlite3.Connection:
     """PC 통합 목록을 읽기용으로 연다 (화면 요청마다 새로 열고 닫는다)."""
-    conn = sqlite3.connect(pc_catalog_path(), timeout=10)
+    conn = sqlite3.connect(pc_catalog_path(), timeout=30)
     conn.row_factory = sqlite3.Row
     return conn
 
@@ -97,16 +112,20 @@ class Catalog:
     def __init__(self, path: Path):
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.conn = sqlite3.connect(self.path)
+        self.conn = sqlite3.connect(self.path, timeout=30)
         self.conn.row_factory = sqlite3.Row
         self.conn.execute("PRAGMA journal_mode=WAL")
+        version = schema_version(self.conn)
+        if version is not None and version < CATALOG_SCHEMA_VERSION:
+            backup_before_upgrade(self.conn, self.path, version)  # 구조를 바꾸기 전 사본 (PC 데이터 폴더)
         self.conn.executescript(CATALOG_DDL)
         ensure_columns(self.conn, CATALOG_ADDED_COLUMNS)
-        version = self._meta("schema_version")
-        if version is not None and int(version) < CATALOG_SCHEMA_VERSION:
+        self.conn.execute(CATALOG_LATE_DDL)
+        if version is not None and version < CATALOG_SCHEMA_VERSION:
             # 예전 판: 새 항목을 채우려고 각 보관 드라이브가 다음에 연결될 때 library.db에서 다시 읽게 한다
             self.conn.execute("UPDATE drive_sync SET revision = -1")
-        self.conn.execute("INSERT OR REPLACE INTO meta VALUES ('schema_version', ?)", (str(CATALOG_SCHEMA_VERSION),))
+        if version is None or version < CATALOG_SCHEMA_VERSION:
+            self.conn.execute("INSERT OR REPLACE INTO meta VALUES ('schema_version', ?)", (str(CATALOG_SCHEMA_VERSION),))
         self.conn.commit()
 
     def close(self) -> None:
@@ -179,21 +198,40 @@ class Catalog:
             )
             self.conn.execute("INSERT OR REPLACE INTO drive_sync VALUES (?, ?, ?)", (drive_id, library_rev, now_iso()))
 
-    def sync_from_library(self, drive_id: str, lib: sqlite3.Connection) -> bool:
-        """보관 드라이브의 library.db를 기준으로 그 드라이브 항목을 다시 맞춘다. 바뀐 게 없으면 건너뜀."""
+    def _replace_drive_rows(self, drive_id: str, fields: tuple[str, ...], rows: list[tuple]) -> None:
+        """그 드라이브 항목을 rows로 통째로 바꾼다. 단, 이 목록에 더 나중에 적힌 분류는 지키고(아직 드라이브에 못 옮겨 적은 변경),
+        호출하는 쪽의 트랜잭션(BEGIN IMMEDIATE) 안에서 쓴다."""
+        keep = read_classes(self.conn, drive_id)
+        self.conn.execute("DELETE FROM files WHERE drive_id=?", (drive_id,))
+        self.conn.executemany(
+            f"INSERT INTO files ({', '.join(fields)}) VALUES ({', '.join('?' for _ in fields)})", rows
+        )
+        self.conn.executemany(
+            "UPDATE files SET category=?, tags=?, class_at=? WHERE drive_id=? AND rel_path=? AND class_at < ?",
+            [(*v, drive_id, rel, v[2]) for rel, v in keep.items() if v[2]],
+        )
+
+    def sync_from_library(self, drive_id: str, lib: sqlite3.Connection, push: bool = True) -> bool:
+        """보관 드라이브의 library.db를 기준으로 그 드라이브 항목을 다시 맞춘다. 바뀐 게 없으면 건너뜀.
+
+        분류는 따로 양쪽을 맞춘다(나중에 바뀐 쪽이 이김). push=False면 드라이브에 쓰지 않는다.
+        """
         rev = library_revision(lib)
         row = self.conn.execute("SELECT revision FROM drive_sync WHERE drive_id=?", (drive_id,)).fetchone()
-        if row and row[0] == rev:
-            return False
-        rows = lib.execute(f"SELECT {', '.join(FILE_FIELDS[1:])} FROM files").fetchall()
-        with self.conn:
-            self.conn.execute("DELETE FROM files WHERE drive_id=?", (drive_id,))
-            self.conn.executemany(
-                f"INSERT INTO files ({', '.join(FILE_FIELDS)}) VALUES ({', '.join('?' for _ in FILE_FIELDS)})",
-                [(drive_id, *tuple(r)) for r in rows],
-            )
-            self.conn.execute("INSERT OR REPLACE INTO drive_sync VALUES (?, ?, ?)", (drive_id, rev, now_iso()))
-        return True
+        with_class = has_class_columns(lib)
+        changed = False
+        if not (row and row[0] == rev):
+            fields = FILE_FIELDS + (CLASS_FIELDS if with_class else ())
+            rows = lib.execute(f"SELECT {', '.join(fields[1:])} FROM files").fetchall()
+            with self.conn:
+                self.conn.execute("BEGIN IMMEDIATE")  # 읽기(지킬 분류)부터 쓰기까지 다른 기록이 끼어들지 않게
+                self._replace_drive_rows(drive_id, fields, [(drive_id, *tuple(r)) for r in rows])
+                self.conn.execute("INSERT OR REPLACE INTO drive_sync VALUES (?, ?, ?)", (drive_id, rev, now_iso()))
+            changed = True
+        if with_class:
+            pulled, _ = merge_with_library(self.conn, drive_id, lib, push=push)
+            changed = changed or pulled > 0
+        return changed
 
     # ── 사본과 합치기 ──
 
@@ -207,8 +245,11 @@ class Catalog:
             theirs = {r[0]: r[1] for r in other.execute("SELECT key, value FROM meta")}
             stale = int(theirs.get("schema_version") or 1) < CATALOG_SCHEMA_VERSION
             their_cols = {r[1] for r in other.execute("PRAGMA table_info(files)")}
-            select = ", ".join(c if c in their_cols else "NULL" for c in FILE_FIELDS)
+            fields = FILE_FIELDS + CLASS_FIELDS
+            select = ", ".join(c if c in their_cols else CLASS_DEFAULTS.get(c, "NULL") for c in fields)
             with self.conn:
+                self.conn.execute("BEGIN IMMEDIATE")
+                merge_tags(self.conn, read_tags(other).values())
                 for d in other.execute("SELECT * FROM drives"):
                     mine = self.conn.execute("SELECT last_seen_at FROM drives WHERE drive_id=?", (d["drive_id"],)).fetchone()
                     if mine is None or (d["last_seen_at"] or "") > (mine[0] or ""):
@@ -222,13 +263,15 @@ class Catalog:
                     if mine is not None and mine[0] >= revision:
                         continue
                     rows = other.execute(f"SELECT {select} FROM files WHERE drive_id=?", (s["drive_id"],)).fetchall()
-                    self.conn.execute("DELETE FROM files WHERE drive_id=?", (s["drive_id"],))
-                    self.conn.executemany(
-                        f"INSERT INTO files ({', '.join(FILE_FIELDS)}) VALUES ({', '.join('?' for _ in FILE_FIELDS)})",
-                        [tuple(r) for r in rows],
-                    )
+                    self._replace_drive_rows(s["drive_id"], fields, [tuple(r) for r in rows])
                     self.conn.execute(
                         "INSERT OR REPLACE INTO drive_sync VALUES (?, ?, ?)", (s["drive_id"], revision, s["synced_at"])
+                    )
+                if "class_at" in their_cols:  # 사본 쪽이 더 나중에 바꾼 분류 (다른 PC에서 분류한 경우 등)
+                    self.conn.executemany(
+                        "UPDATE files SET category=?, tags=?, class_at=? WHERE drive_id=? AND rel_path=? AND class_at < ?",
+                        [(r[0], r[1], r[2], r[3], r[4], r[2]) for r in other.execute(
+                            "SELECT category, tags, class_at, drive_id, rel_path FROM files WHERE class_at > ''")],
                     )
                 if (theirs.get("active_set_at") or "") > (self._meta("active_set_at") or ""):
                     self.conn.execute("INSERT OR REPLACE INTO meta VALUES ('active_drive_id', ?)", (theirs["active_drive_id"],))
@@ -319,7 +362,7 @@ def connect(extra_paths: list[Path] | tuple = (), write: bool = True) -> Session
         if lib is None:
             continue
         try:
-            catalog.sync_from_library(d.drive_id, lib)
+            catalog.sync_from_library(d.drive_id, lib, push=False)
         except sqlite3.Error:
             pass  # 읽지 못하면 드라이브의 통합 목록 사본(위 1단계)으로 대신한다
         finally:

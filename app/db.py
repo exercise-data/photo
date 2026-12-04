@@ -15,7 +15,7 @@ from pathlib import Path
 
 from app.config import APP_DIR_NAME
 
-LIBRARY_SCHEMA_VERSION = 1
+LIBRARY_SCHEMA_VERSION = 2  # 2: 분류(개인·업무 + 하위 분류) 추가 (Phase 6.6)
 JOBS_SCHEMA_VERSION = 1
 
 
@@ -25,7 +25,7 @@ def now_iso() -> str:
 
 def _connect(path: Path) -> sqlite3.Connection:
     path.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(path)
+    conn = sqlite3.connect(path, timeout=30)  # 다른 작업이 쓰는 중이면 잠깐 기다린다
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA synchronous=FULL")  # 전원 차단에 대비해 기록마다 디스크까지 확실히
@@ -64,6 +64,14 @@ CREATE TABLE IF NOT EXISTS files (
     verify_status TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_files_taken ON files(taken_at);
+-- 하위 분류 목록 (모든 드라이브 공통, 통합 목록과 같은 내용의 사본). 지우면 deleted=1로 남긴다(되돌리기·동기화용)
+CREATE TABLE IF NOT EXISTS tags (
+    id         TEXT PRIMARY KEY,
+    parent     TEXT NOT NULL,      -- personal / work
+    name       TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    deleted    INTEGER NOT NULL DEFAULT 0
+);
 CREATE TABLE IF NOT EXISTS sidecars (
     id            INTEGER PRIMARY KEY,
     file_id       INTEGER NOT NULL REFERENCES files(id),
@@ -87,7 +95,10 @@ def library_path(drive_root: Path) -> Path:
 
 # 나중에 추가된 열: 이미 만들어진 library.db에도 자동으로 붙인다 (기존 기록은 그대로)
 LIBRARY_ADDED_COLUMNS = {
-    "files": [("thumb_error", "TEXT")],
+    "files": [("thumb_error", "TEXT"),
+              # 분류 (PRD F12): 상위 분류, 하위 분류 id 목록(",id1,id2,"), 마지막으로 바꾼 시각(동기화 때 새것 판단)
+              ("category", "TEXT NOT NULL DEFAULT 'personal'"), ("tags", "TEXT NOT NULL DEFAULT ''"),
+              ("class_at", "TEXT NOT NULL DEFAULT ''")],
 }
 
 
@@ -99,11 +110,44 @@ def ensure_columns(conn: sqlite3.Connection, added: dict[str, list[tuple[str, st
                 conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {decl}")
 
 
+def schema_version(conn: sqlite3.Connection) -> int | None:
+    """DB에 적힌 판 번호. 새로 만든(빈) DB면 None."""
+    try:
+        row = conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()
+    except sqlite3.OperationalError:  # meta 표가 없음 = 새 DB
+        return None
+    return int(row[0]) if row else None
+
+
+def backup_before_upgrade(conn: sqlite3.Connection, path: Path, old_version: int) -> Path:
+    """DB 구조를 바꾸기 전에 지금 상태 그대로 사본을 남긴다 (예: library.v1-20261204_101500.bak.db).
+
+    SQLite 백업 기능을 써서 아직 본 파일에 합쳐지지 않은 기록(-wal)까지 포함한다. 사본은 지우지 않는다.
+    """
+    stamp = f"{datetime.now():%Y%m%d_%H%M%S}"
+    dest = path.with_name(f"{path.stem}.v{old_version}-{stamp}.bak.db")
+    n = 1
+    while dest.exists():
+        dest = path.with_name(f"{path.stem}.v{old_version}-{stamp}_{n:03d}.bak.db")
+        n += 1
+    out = sqlite3.connect(dest)
+    try:
+        conn.backup(out)
+    finally:
+        out.close()
+    return dest
+
+
 def open_library(drive_root: Path, drive_id: str) -> sqlite3.Connection:
-    conn = _connect(library_path(drive_root))
+    path = library_path(drive_root)
+    conn = _connect(path)
+    old = schema_version(conn)
+    if old is not None and old < LIBRARY_SCHEMA_VERSION:
+        backup_before_upgrade(conn, path, old)
     conn.executescript(LIBRARY_DDL)
     ensure_columns(conn, LIBRARY_ADDED_COLUMNS)
-    conn.execute("INSERT OR IGNORE INTO meta VALUES ('schema_version', ?)", (str(LIBRARY_SCHEMA_VERSION),))
+    if old is None or old < LIBRARY_SCHEMA_VERSION:
+        conn.execute("INSERT OR REPLACE INTO meta VALUES ('schema_version', ?)", (str(LIBRARY_SCHEMA_VERSION),))
     conn.execute("INSERT OR IGNORE INTO meta VALUES ('drive_id', ?)", (drive_id,))
     conn.execute("INSERT OR IGNORE INTO meta VALUES ('revision', '0')")
     conn.commit()

@@ -14,6 +14,7 @@
     <a href="#/" data-view="timeline">타임라인</a>
     <a href="#/import" data-view="import">가져오기</a>
     <a href="#/drives" data-view="drives">드라이브</a>
+    <a href="#/classes" data-view="classes">분류</a>
     <a href="#/settings" data-view="settings">설정</a>
     <a href="#/help" data-view="help">도움말</a>
   </nav>
@@ -24,6 +25,7 @@
       <option value="photo">사진만</option>
       <option value="video">동영상만</option>
     </select>
+    <button id="f-class" type="button" data-menu title="개인·업무·하위 분류로 골라 보기">분류: 전체 ▾</button>
     <select id="f-drive" title="보관 드라이브">
       <option value="">모든 보관 드라이브</option>
     </select>
@@ -33,6 +35,7 @@
     <button id="f-order" type="button" title="정렬 바꾸기">오래된 순</button>
   </div>
   <div id="summary" class="summary"></div>
+  <button id="undo-btn" type="button" class="undo" hidden>↶ 되돌리기</button>
   <div id="job" class="job"></div>
 </header>
 
@@ -46,9 +49,22 @@
       <div id="canvas" class="canvas"></div>
       <div id="empty" class="empty" hidden></div>
     </div>
+    <div id="selbar" class="selbar" hidden>
+      <button data-act="sb-clear" title="고르기 풀기 (Esc)">✕</button>
+      <b id="sb-count"></b>
+      <span class="sep"></span>
+      <button data-act="sb-personal">개인으로</button>
+      <button data-act="sb-work">업무로</button>
+      <button data-act="sb-add" data-menu>하위 분류 붙이기 ▾</button>
+      <button data-act="sb-remove" data-menu>하위 분류 빼기 ▾</button>
+      <span class="sep"></span>
+      <button data-act="sb-export">내보내기…</button>
+      <button data-act="sb-all" title="지금 보이는 목록 전체 (Ctrl+A)">전체 고르기</button>
+    </div>
   </main>
   <section id="view-import" class="page" hidden></section>
   <section id="view-drives" class="page" hidden></section>
+  <section id="view-classes" class="page" hidden></section>
   <section id="view-settings" class="page" hidden></section>
   <section id="view-help" class="page" hidden></section>
 </div>
@@ -71,7 +87,11 @@
   <button id="lb-next" class="lb-nav next" type="button" title="다음 (→)">›</button>
 </div>
 
+<div id="menu" class="menu" hidden></div>
+<div id="modal" class="modal" hidden></div>
+
 <script src="app.js"></script>
 <script src="screens.js"></script>
+<script src="classify.js"></script>
 </body>
 </html>
