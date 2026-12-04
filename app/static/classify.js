@@ -240,7 +240,13 @@ function tagMenu(anchor, mode) {
 const MENU = {};
 function showMenu(anchor, html, handlers) {
   for (const k of Object.keys(MENU)) delete MENU[k];
-  Object.assign(MENU, handlers, { "menu-close": () => hideMenu() });
+  Object.assign(MENU, handlers, {
+    "menu-close": (b) => {  // 메뉴를 닫고, 링크면 그 화면으로 (공통 처리가 링크 이동을 막으므로 직접 이동)
+      hideMenu();
+      const href = b.getAttribute("href");
+      if (href) location.hash = href;
+    },
+  });
   const m = $("menu");
   m.onchange = null;
   m.innerHTML = html;
