@@ -66,10 +66,16 @@ class SelIn(BaseModel):
 
 class ClassifyIn(BaseModel):
     sel: SelIn
-    action: str  # set_category / add_tag / remove_tag
+    action: str  # apply / set_category / add_tag / remove_tag
     category: str | None = None
     tag: str | None = None
+    add: list[str] | None = None     # apply: 붙일 하위 분류
+    remove: list[str] | None = None  # apply: 뺄 하위 분류
     preview: bool = False
+
+
+class SummaryIn(BaseModel):
+    sel: SelIn
 
 
 class TagIn(BaseModel):
@@ -231,19 +237,41 @@ def add_classify_routes(app: FastAPI, state: AppState, runner: TaskRunner) -> No
             try:
                 tags = live_tags(cat.conn)
                 try:
-                    plan = plan_change(_current(cat.conn, shas), tags, body.action, body.category, body.tag)
+                    plan = plan_change(_current(cat.conn, shas), tags, body.action, body.category, body.tag,
+                                       body.add, body.remove)
                 except ValueError as e:
                     raise HTTPException(400, str(e)) from e
                 summary = {"files": plan.files, "changes": len(plan.changes),
                            "dropped_files": plan.dropped_files, "dropped_tags": plan.dropped_tags}
                 if body.preview or not plan.changes:
                     return {**summary, "pending": [], **undo_info()}
-                label = describe(body.action, plan.files, body.category, tags.get(body.tag or ""))
+                label = describe(body.action, plan.files, body.category, tags.get(body.tag or ""),
+                                 [tags[i]["name"] for i in body.add or [] if i in tags],
+                                 [tags[i]["name"] for i in body.remove or [] if i in tags and i not in (body.add or [])])
                 pending = write_files(cat, [(c.sha, c.new_cat, c.new_tags) for c in plan.changes])
                 state.undo.push(UndoEntry(label, "files", files=[(c.sha, c.old_cat, c.old_tags) for c in plan.changes]))
             finally:
                 cat.close()
         return {**summary, "label": label, "pending": pending, **undo_info()}
+
+    @app.post("/api/classify/summary")
+    def classify_summary(body: SummaryIn):
+        """고른 사진의 분류 현황: 상위 분류별 수, 하위 분류별로 붙어 있는 수 (목록의 체크·반쯤 표시용)."""
+        shas = resolve(body.sel)
+        conn = read_catalog()
+        try:
+            tags = live_tags(conn)
+            cur = _current(conn, shas)
+        finally:
+            conn.close()
+        per_cat = dict.fromkeys(CATEGORIES, 0)
+        per_tag: dict[str, int] = {}
+        for c, t in cur.values():
+            per_cat[c] = per_cat.get(c, 0) + 1
+            for i in split_tags(t):
+                if i in tags:
+                    per_tag[i] = per_tag.get(i, 0) + 1
+        return {"files": len(cur), "categories": per_cat, "tags": per_tag}
 
     # ── 하위 분류 관리 ──
 

@@ -316,3 +316,45 @@ def test_export_skips_disconnected_drive(client, env):
     finally:
         moved.rename(d2.root)
     assert len(list(out.iterdir())) == len(SRC1)
+
+
+# ── [개인용 ▾]/[업무용 ▾] 목록의 [적용] (2026-12-04 변경) ─────────
+
+
+def test_apply_with_summary_and_single_undo(client):
+    lecture, research, company = tag(client, "work", "강의"), tag(client, "work", "연구"), tag(client, "work", "회사")
+    family = tag(client, "personal", "가족")
+    ids = [i["id"] for i in items(client)][:4]
+    classify(client, ids[:1], "add_tag", tag=family)      # 1번: 개인 › 가족
+    classify(client, ids[1:3], "add_tag", tag=research)   # 2·3번: 업무 › 연구
+
+    sel = {"sel": {"ids": ids}}
+    s = client.post("/api/classify/summary", json=sel, headers=H).json()
+    assert s["files"] == 4 and s["categories"] == {"personal": 2, "work": 2}
+    assert s["tags"] == {family: 1, research: 2}  # 연구는 4장 중 2장(반쯤 표시)
+
+    # 업무용으로: 강의 체크(붙임), 회사 해제(뺌), 연구는 반쯤 그대로 → 미리보기에서 빠지는 개인 하위 분류 1개
+    body = {"sel": {"ids": ids}, "action": "apply", "category": "work", "add": [lecture], "remove": [company]}
+    pv = client.post("/api/classify", json={**body, "preview": True}, headers=H).json()
+    assert (pv["changes"], pv["dropped_files"], pv["dropped_tags"]) == (4, 1, 1)
+    r = classify(client, ids, **{k: v for k, v in body.items() if k != "sel"})
+    assert "업무용으로" in r["label"] and "강의 붙임" in r["label"]
+    got = {i["id"]: (i["category"], set(i["tags"])) for i in items(client) if i["id"] in ids}
+    assert got[ids[0]] == ("work", {lecture})               # 개인 › 가족은 빠짐
+    assert got[ids[1]] == got[ids[2]] == ("work", {lecture, research})  # 반쯤 표시는 그대로 유지
+    assert got[ids[3]] == ("work", {lecture})
+
+    # 연구를 모두에서 빼기 (체크 해제)
+    classify(client, ids, "apply", category="work", add=[], remove=[research])
+    assert all(i["tags"] == [lecture] for i in items(client) if i["id"] in ids)
+
+    # 적용 한 번 = 되돌리기 한 번
+    client.post("/api/undo", headers=H)
+    client.post("/api/undo", headers=H)
+    got = {i["id"]: (i["category"], set(i["tags"])) for i in items(client) if i["id"] in ids}
+    assert got[ids[0]] == ("personal", {family}) and got[ids[1]] == ("work", {research})
+    assert got[ids[3]] == ("personal", set())
+
+    # 다른 상위의 하위 분류는 적용할 수 없다
+    bad = {"sel": {"ids": ids}, "action": "apply", "category": "personal", "add": [lecture]}
+    assert client.post("/api/classify", json=bad, headers=H).status_code == 400

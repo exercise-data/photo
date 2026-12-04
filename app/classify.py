@@ -155,15 +155,32 @@ class Plan:
 
 
 def plan_change(current: dict[str, tuple[str, str]], tags: dict[str, dict], action: str,
-                category: str | None = None, tag: str | None = None) -> Plan:
-    """current: sha → (category, tags). tags: 지금 살아 있는 하위 분류. action: set_category / add_tag / remove_tag.
+                category: str | None = None, tag: str | None = None,
+                add: list[str] | None = None, remove: list[str] | None = None) -> Plan:
+    """current: sha → (category, tags). tags: 지금 살아 있는 하위 분류. action: apply / set_category / add_tag / remove_tag.
+
+    - apply (타임라인 아래 막대의 [개인용]/[업무용] 목록에서 [적용]): 상위를 category로 하고, add는 붙이고 remove는 뺀다.
+      add·remove에 없는 하위 분류(반쯤 표시 그대로 둔 것)는 손대지 않는다. 한 번의 적용 = 되돌리기 한 번.
 
     - set_category: 상위를 바꾸면 원래 상위의 하위 분류는 모두 빠진다 (PRD F12.2).
     - add_tag: 그 하위 분류의 상위로 바뀐다(다른 상위였으면 원래 하위 분류는 빠짐) + 하위 분류 붙이기.
     - remove_tag: 그 하위 분류만 뺀다. 상위는 그대로.
     지운 하위 분류의 흔적(id)은 바뀌는 김에 함께 정리한다(개수에는 넣지 않음).
     """
-    if action == "set_category":
+    add_ids: list[str] = []
+    remove_ids: set[str] = set()
+    if action == "apply":
+        if category not in CATEGORIES:
+            raise ValueError("상위 분류는 개인 또는 업무입니다")
+        target = category
+        add_ids = list(dict.fromkeys(add or []))
+        remove_ids = set(remove or []) - set(add_ids)
+        for i in [*add_ids, *remove_ids]:
+            if i not in tags:
+                raise ValueError("하위 분류를 찾을 수 없습니다 (지워졌을 수 있습니다)")
+            if tags[i]["parent"] != target:
+                raise ValueError(f"'{tags[i]['name']}'은(는) {CAT_KO[target]} 하위 분류가 아닙니다")
+    elif action == "set_category":
         if category not in CATEGORIES:
             raise ValueError("상위 분류는 개인 또는 업무입니다")
         target = category
@@ -187,13 +204,19 @@ def plan_change(current: dict[str, tuple[str, str]], tags: dict[str, dict], acti
                     plan.dropped_tags += len(ids)
             if action == "add_tag":
                 new_ids = [*new_ids, tag]
+            elif action == "apply":
+                new_ids = [i for i in new_ids if i not in remove_ids] + add_ids
         new_text = join_tags(new_ids)
         if (new_cat, new_text) != (cat, tag_text):
             plan.changes.append(Change(sha, cat, tag_text, new_cat, new_text))
     return plan
 
 
-def describe(action: str, n: int, category: str | None = None, tag: dict | None = None) -> str:
+def describe(action: str, n: int, category: str | None = None, tag: dict | None = None,
+             added: list[str] | None = None, removed: list[str] | None = None) -> str:
+    if action == "apply":
+        parts = ([f"{', '.join(added)} 붙임"] if added else []) + ([f"{', '.join(removed)} 뺌"] if removed else [])
+        return f"{n:,}개를 {CAT_KO[category]}용으로" + (f" ({' · '.join(parts)})" if parts else "")
     if action == "set_category":
         return f"{n:,}개를 {CAT_KO[category]}(으)로"
     label = f"{CAT_KO[tag['parent']]} › {tag['name']}"

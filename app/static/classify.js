@@ -218,27 +218,120 @@ function renderSelBar() {
   $("sb-count").textContent = `${fmtNum(n)}개 고름`;
 }
 
-function tagMenu(anchor, mode) {
-  const groups = ["personal", "work"].map((p) => {
-    const list = C.tags.filter((t) => t.parent === p);
-    const items = list.length
-      ? list.map((t) => `<button data-act="menu-pick" data-tag="${t.id}">${esc(t.name)}</button>`).join("")
-      : `<div class="muted small">아직 없음</div>`;
-    return `<div class="menu-group"><b>${CAT_KO[p]}</b>${items}</div>`;
-  }).join("");
-  const head = mode === "add" ? "붙일 하위 분류" : "뺄 하위 분류";
-  const foot = mode === "add" ? `<a href="#/classes" data-act="menu-close">하위 분류 만들기·관리…</a>` : "";
-  showMenu(anchor, `<div class="menu-title">${head}</div>${groups}${foot}`, {
-    "menu-pick": async (b) => {
-      hideMenu();
-      const t = tagById(b.dataset.tag);
-      if (await applyClass({ action: mode === "add" ? "add_tag" : "remove_tag", tag: t.id })) await afterClassChange();
-    },
-  });
+// [개인용 ▾] / [업무용 ▾] 목록: 하위 분류를 체크(붙임)·해제(뺌)·반쯤 표시(일부에만 붙어 있음 — 그대로 둠) 후 [적용].
+// 적용 한 번 = 되돌리기 한 번.
+const CP = { cat: null, files: 0, cats: {}, counts: {}, state: {}, orig: {}, token: 0, plan: null };
+
+async function openClassPanel(anchor, cat) {
+  if (!$("menu").hidden && CP.cat === cat) { hideMenu(); return; }
+  const sum = await post("/api/classify/summary", { sel: selPayload() });
+  Object.assign(CP, { cat, files: sum.files, cats: sum.categories, counts: sum.tags, state: {}, orig: {}, plan: null });
+  for (const t of C.tags.filter((x) => x.parent === cat)) {
+    const n = sum.tags[t.id] || 0;
+    CP.state[t.id] = CP.orig[t.id] = n === 0 ? "off" : n === sum.files ? "on" : "mixed";
+  }
+  renderClassPanel(anchor);
+}
+
+function cpCount(id) {
+  const s = CP.state[id];
+  return s === "on" ? CP.files : s === "off" ? 0 : CP.counts[id] || 0;
+}
+
+function renderClassPanel(anchor) {
+  const cat = CP.cat, list = C.tags.filter((t) => t.parent === cat);
+  const rows = list.length ? list.map((t) => `<label class="pick sub cp-row"><input type="checkbox" data-tag="${t.id}">
+      <span>${esc(t.name)}</span><small data-n="${t.id}"></small></label>`).join("")
+    : `<div class="muted small cp-empty">${CAT_KO[cat]} 하위 분류가 아직 없습니다. 아래에서 만들 수 있습니다.</div>`;
+  showMenu(anchor, `<div class="menu-title">${CAT_KO[cat]}용으로 분류 <b>${fmtNum(CP.files)}개</b></div>
+    <div class="cp-list">${rows}</div>
+    <div class="cp-new"><input id="cp-new" maxlength="30" placeholder="+ 새 하위 분류 만들기"><button class="small" data-act="cp-create">만들기</button></div>
+    <div id="cp-note" class="cp-note"></div>
+    <div class="actions"><button class="primary" data-act="cp-apply" disabled>적용</button><button data-act="menu-close">취소</button></div>
+    <a href="#/classes" data-act="menu-close">하위 분류 관리(이름 바꾸기·지우기)…</a>`, {
+    "cp-apply": cpApply,
+    "cp-create": cpCreate,
+  }, "cp");
+  const m = $("menu");
+  for (const input of m.querySelectorAll("[data-tag]")) cpShow(input);
+  m.onchange = (e) => {
+    const input = e.target;
+    if (!input.dataset.tag) return;
+    const id = input.dataset.tag, s = CP.state[id];
+    // 처음에 반쯤 표시였던 것: 반쯤 → 모두 → 없음 → 반쯤(그대로) 순서로 돌아간다
+    CP.state[id] = CP.orig[id] === "mixed" ? { mixed: "on", on: "off", off: "mixed" }[s] : s === "on" ? "off" : "on";
+    cpShow(input);
+    cpPreview();
+  };
+  $("cp-new").onkeydown = (e) => { if (e.key === "Enter") { e.preventDefault(); cpCreate().catch((err) => toast(err.message)); } };
+  cpPreview();
+}
+
+function cpShow(input) {
+  const id = input.dataset.tag, s = CP.state[id];
+  input.checked = s === "on";
+  input.indeterminate = s === "mixed";
+  const n = $("menu").querySelector(`[data-n="${id}"]`);
+  n.textContent = `${fmtNum(cpCount(id))}/${fmtNum(CP.files)}`;
+  input.closest("label").title = s === "mixed" ? "일부 사진에만 붙어 있음 — 이대로 두면 바꾸지 않습니다" : "";
+}
+
+function cpBody(preview) {
+  const ids = Object.keys(CP.state);
+  return { sel: selPayload(), action: "apply", category: CP.cat, preview,
+    add: ids.filter((i) => CP.state[i] === "on"), remove: ids.filter((i) => CP.state[i] === "off") };
+}
+
+async function cpPreview() {
+  const token = ++CP.token;
+  const note = $("cp-note"), btn = $("menu").querySelector('[data-act="cp-apply"]');
+  try {
+    const p = await post("/api/classify", cpBody(true));
+    if (token !== CP.token || !note) return;
+    CP.plan = p;
+    const other = CP.cat === "work" ? "personal" : "work", moving = CP.cats[other] || 0;
+    const lines = [];
+    if (moving) {
+      lines.push(`${CAT_KO[other]}용 사진 ${fmtNum(moving)}개가 ${CAT_KO[CP.cat]}용이 됩니다`
+        + (p.dropped_tags ? ` — 원래 붙어 있던 ${CAT_KO[other]} 하위 분류 ${fmtNum(p.dropped_tags)}개가 빠집니다` : "") + ".");
+    }
+    lines.push(p.changes ? `사진 ${fmtNum(p.changes)}개의 분류가 바뀝니다.` : "바뀌는 것이 없습니다.");
+    note.innerHTML = lines.map((l) => `<div>${esc(l)}</div>`).join("");
+    note.classList.toggle("warn", !!p.dropped_tags);
+    btn.disabled = !p.changes;
+  } catch (e) {
+    if (token === CP.token && note) { note.textContent = e.message; btn.disabled = true; }
+  }
+}
+
+async function cpCreate() {
+  const input = $("cp-new"), name = input.value.trim();
+  if (!name) return;
+  const r = await post("/api/tags", { parent: CP.cat, name });
+  setUndo(r.undo);
+  await loadClasses();
+  const state = { ...CP.state }, orig = { ...CP.orig };
+  state[r.id] = "on";   // 새로 만든 것은 바로 체크
+  orig[r.id] = "off";
+  const anchor = document.querySelector(`#selbar [data-cat="${CP.cat}"]`);
+  CP.state = {}; CP.orig = {};
+  for (const t of C.tags.filter((x) => x.parent === CP.cat)) { CP.state[t.id] = state[t.id] ?? "off"; CP.orig[t.id] = orig[t.id] ?? "off"; }
+  renderClassPanel(anchor);
+  $("cp-new").focus();
+}
+
+async function cpApply() {
+  const r = await post("/api/classify", cpBody(false));
+  hideMenu();
+  setUndo(r.undo);
+  const pend = r.pending.length ? ` · ${r.pending.join(", ")}은(는) 연결되면 드라이브에도 기록됩니다` : "";
+  toastUndo(`${r.label}${r.changes !== r.files ? ` — 바뀐 것 ${fmtNum(r.changes)}개` : ""}${pend}`);
+  await loadClasses().catch(() => {});
+  await afterClassChange();
 }
 
 const MENU = {};
-function showMenu(anchor, html, handlers) {
+function showMenu(anchor, html, handlers, cls = "") {
   for (const k of Object.keys(MENU)) delete MENU[k];
   Object.assign(MENU, handlers, {
     "menu-close": (b) => {  // 메뉴를 닫고, 링크면 그 화면으로 (공통 처리가 링크 이동을 막으므로 직접 이동)
@@ -249,12 +342,16 @@ function showMenu(anchor, html, handlers) {
   });
   const m = $("menu");
   m.onchange = null;
+  m.className = "menu " + cls;  // 폭이 정해진 뒤에 위치를 계산하도록 먼저 붙인다
   m.innerHTML = html;
   m.hidden = false;
   const r = anchor.getBoundingClientRect();
   const h = m.offsetHeight;
-  m.style.left = Math.min(r.left, innerWidth - m.offsetWidth - 8) + "px";
-  m.style.top = (r.top - h - 6 > 0 ? r.top - h - 6 : r.bottom + 6) + "px";
+  // 단추 위쪽 → 안 되면 아래쪽 → 그래도 안 되면 화면 안에 들어오게 (창이 작을 때)
+  let top = r.top - h - 6;
+  if (top < 8) top = r.bottom + 6 + h <= innerHeight - 8 ? r.bottom + 6 : Math.max(8, innerHeight - h - 8);
+  m.style.left = Math.max(8, Math.min(r.left, innerWidth - m.offsetWidth - 8)) + "px";
+  m.style.top = top + "px";
 }
 function hideMenu() { $("menu").hidden = true; }
 
@@ -451,9 +548,11 @@ function buildClasses() {
     <div class="card"><h2>타임라인에서 분류하는 방법</h2><ul class="plain">
       <li>사진 왼쪽 위의 동그라미를 누르거나 <b>Ctrl+클릭</b>으로 여러 장을 고릅니다. <b>Shift+클릭</b>은 그 사이 전체,
         날짜 머리글의 동그라미는 그날 전체, 왼쪽 연·월 막대의 동그라미는 그 달 전체를 고릅니다. <b>Ctrl+A</b>는 지금 보이는 목록 전체.</li>
-      <li>아래쪽에 나오는 막대에서 [개인으로] [업무로] [하위 분류 붙이기] [하위 분류 빼기] [내보내기]를 누릅니다.</li>
-      <li>하위 분류를 붙이면 상위 분류도 그쪽으로 바뀝니다(예: 개인 사진에 '업무 › 강의'를 붙이면 업무가 됨).
-        상위 분류가 바뀌면 원래 붙어 있던 하위 분류는 빠집니다 — 그 전에 한 번 묻습니다.</li>
+      <li>아래쪽에 나오는 막대에서 <b>[개인용 ▾]</b> 또는 <b>[업무용 ▾]</b>을 누르면 하위 분류 목록이 나옵니다.
+        붙일 것은 체크, 뺄 것은 체크 해제하고 <b>[적용]</b>을 누릅니다. 아무것도 체크하지 않고 적용하면 상위 분류만 바뀝니다.
+        목록에서 바로 새 하위 분류를 만들 수도 있습니다.</li>
+      <li>반쯤 표시(▣)는 고른 사진 중 일부에만 붙어 있다는 뜻입니다. 그대로 두면 바꾸지 않고, 누를 때마다 모두 → 없음 → 그대로 순서로 바뀝니다.</li>
+      <li>개인용 사진을 업무용으로(또는 반대로) 바꾸면 원래 붙어 있던 하위 분류는 빠집니다 — 적용 전에 목록 아래에 미리 보여 줍니다.</li>
       <li>잘못 바꿨으면 위쪽의 <b>↶ 되돌리기</b>(Ctrl+Z)로 바로 직전 것부터 차례로 취소합니다(최근 20번, 프로그램을 끄면 기록이 비워짐).</li>
       <li>크게 보기의 '정보' 패널에서도 한 장씩 바꿀 수 있습니다. 위쪽 '분류' 단추로 분류별로 골라 볼 수 있습니다.</li></ul></div>
   </div>`;
@@ -541,10 +640,7 @@ function initClassify() {
     if (!$("menu").hidden && !e.target.closest("#menu") && !e.target.closest("[data-menu]")) hideMenu();
   });
   bindActs($("selbar"), {
-    "sb-personal": async () => { if (await applyClass({ action: "set_category", category: "personal" })) await afterClassChange(); },
-    "sb-work": async () => { if (await applyClass({ action: "set_category", category: "work" })) await afterClassChange(); },
-    "sb-add": (b) => tagMenu(b, "add"),
-    "sb-remove": (b) => tagMenu(b, "remove"),
+    "sb-cat": (b) => openClassPanel(b, b.dataset.cat),
     "sb-export": () => openExport(),
     "sb-all": () => selectAll(),
     "sb-clear": () => clearSel(),
@@ -560,6 +656,7 @@ function initClassify() {
   document.addEventListener("keydown", (e) => {
     const typing = e.target instanceof Element && e.target.closest("input, textarea, select");
     if (!$("modal").hidden) { if (e.key === "Escape" && !C.exportTask) closeModal(); return; }
+    if (!$("menu").hidden && e.key === "Escape") { hideMenu(); return; }
     if (typing) return;
     if ((e.ctrlKey || e.metaKey) && (e.key === "z" || e.key === "Z" || e.key === "ㅋ")) {
       e.preventDefault();
