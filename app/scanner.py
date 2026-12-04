@@ -21,7 +21,11 @@ from app.metadata import DateResult, MediaInfo, MetadataReader, determine_date, 
 
 PHOTO_EXT = {".jpg", ".jpeg", ".png", ".heic", ".heif", ".webp", ".gif", ".bmp", ".tif", ".tiff"}
 RAW_EXT = {".cr2", ".cr3", ".nef", ".arw", ".orf", ".rw2", ".raf", ".dng"}
-VIDEO_EXT = {".mp4", ".mov", ".m4v", ".3gp", ".avi", ".mts", ".m2ts", ".mkv"}
+VIDEO_EXT = {
+    ".mp4", ".mov", ".m4v", ".3gp", ".avi", ".mts", ".m2ts", ".mkv",
+    # 옛 형식 (2026-12 예전 외장하드 기종 조사 후 추가): 윈도우 동영상, 옛 디지털카메라 MPEG, 옛 국산 휴대폰(3GP 계열)
+    ".wmv", ".mpg", ".mpeg", ".skm", ".k3g",
+}
 SIDECAR_EXT = {".xmp", ".thm", ".aae", ".lrv"}
 MEDIA_EXT = PHOTO_EXT | RAW_EXT | VIDEO_EXT
 

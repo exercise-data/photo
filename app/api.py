@@ -45,7 +45,8 @@ COPY_DELAY = 20  # 분류를 바꾼 뒤 드라이브의 통합 목록 사본을 
 BROWSER_IMAGE = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".gif": "image/gif",
                  ".webp": "image/webp", ".bmp": "image/bmp"}
 BROWSER_VIDEO = {".mp4": "video/mp4", ".m4v": "video/mp4", ".mov": "video/mp4", ".3gp": "video/mp4"}
-OTHER_MEDIA = {".mts": "video/mp2t", ".m2ts": "video/mp2t", ".avi": "video/x-msvideo", ".mkv": "video/x-matroska"}
+OTHER_MEDIA = {".mts": "video/mp2t", ".m2ts": "video/mp2t", ".avi": "video/x-msvideo", ".mkv": "video/x-matroska",
+               ".wmv": "video/x-ms-wmv", ".mpg": "video/mpeg", ".mpeg": "video/mpeg", ".skm": "video/3gpp", ".k3g": "video/3gpp"}
 
 ITEM_COLUMNS = "sha256, drive_id, taken_at, media_type, date_source, duration_sec, category, tags"
 

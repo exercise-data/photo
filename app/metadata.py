@@ -47,7 +47,17 @@ EXIFTOOL_ARGS = [
 # 동영상 QuickTime 날짜가 UTC가 아니라 **현지 시간**으로 기록되는 기종.
 # 기종 조사 보고서(PRD F3.5)에서 9시간 의심이 나온 기종을 박사님 확인 후 여기에 추가한다.
 # (제조사 정규식, 모델 정규식) — 대소문자 무시
-VIDEO_LOCAL_TIME_MODELS: list[tuple[str, str]] = []
+VIDEO_LOCAL_TIME_MODELS: list[tuple[str, str]] = [
+    # 고프로: 카메라에 맞춘 현지 시각을 그대로 기록 (2026-12 예전 외장하드 조사: HERO7 Black 동영상 9시간 의심, 박사님 확인)
+    ("", r"\bHERO\d+"),
+]
+
+# 시계가 초기화된 채로 찍으면 EXIF에 이 날짜(0시 무렵)가 적히는 기종. 이 날짜의 사진은 날짜를 믿지 않고
+# _미확인날짜로 보낸다 (파일 수정일은 복사한 날일 수 있어 쓰지 않음, 박사님 결정 2026-12-04).
+# (제조사 정규식, 모델 정규식, 초기화 날짜 'YYYY-MM-DD') — 대소문자 무시
+CAMERA_RESET_DATES: list[tuple[str, str, str]] = [
+    ("LEICA", r"Digilux ?1\b", "2002-01-01"),  # 2026-12 조사: 8장이 2002-01-01 0시대 (실제는 2008년)
+]
 
 # 기종 정보가 동영상 안에 없어서 MP4 '형식 표시'(QuickTime MajorBrand)로 알아보는 현지 시간 기록 형식.
 # MSNV: 소니 디지털카메라·핸디캠의 MP4 — 2026-12 WX50 실제 영상으로 확인
@@ -219,6 +229,11 @@ def _first_suffix(tags: dict, suffix: str):
     return None
 
 
+def _strip_z(value):
+    """'2008:11:06 10:51:15Z' → '2008:11:06 10:51:15' (UTC 표시를 떼고, 아래에서 UTC로 변환)."""
+    return str(value)[:-1] if isinstance(value, str) and value.endswith("Z") else value
+
+
 def is_valid(dt: datetime, now: datetime) -> bool:
     return dt.year >= MIN_VALID_YEAR and dt <= now + FUTURE_TOLERANCE
 
@@ -262,6 +277,13 @@ def extract_info(tags: dict) -> MediaInfo:
     if isinstance(ori, int):
         info.orientation = ori
     return info
+
+
+def _reset_date_of(make: str | None, model: str | None) -> str | None:
+    for make_re, model_re, day in CAMERA_RESET_DATES:
+        if re.search(make_re, make or "", re.I) and re.search(model_re, model or "", re.I):
+            return day
+    return None
 
 
 def _video_local_time_model(make: str | None, model: str | None) -> bool:
@@ -327,7 +349,9 @@ def determine_date(
             # AVCHD(.MTS)·AVI는 현지 시간으로 기록 (PRD F3.6)
             ("video_meta", "AVCHD 촬영일시", tags.get("H264:DateTimeOriginal"), None, None, "local"),
             ("video_meta", "AVI 촬영일시", tags.get("RIFF:DateTimeOriginal"), None, None, "local"),
-            # 일반 MP4/MOV: UTC (예외 기종은 현지)
+            # WMV(ASF): 끝에 Z가 붙은 UTC. 대개 동영상을 만든(인코딩한) 시각이다
+            ("video_meta", "WMV 생성일시", _strip_z(tags.get("ASF:CreationDate")), None, None, "utc"),
+            # 일반 MP4/MOV·옛 휴대폰 3GP(SKM·K3G): UTC (예외 기종은 현지)
             ("video_meta", "QuickTime 생성일시", tags.get("QuickTime:CreateDate"), None, None, qt_kind),
             ("video_meta", "QuickTime 미디어 생성일시", tags.get("QuickTime:MediaCreateDate"), None, None, qt_kind),
         ]
@@ -352,6 +376,10 @@ def determine_date(
         if not is_valid(local, now):
             notes.append(f"{label} 비정상({dt:%Y-%m-%d %H:%M:%S}) → 다음 단서 사용")
             continue
+        reset_day = _reset_date_of(*camera_of(tags)) if source == "exif" else None
+        if reset_day and f"{local:%Y-%m-%d}" == reset_day and local.hour == 0:
+            notes.append(f"{label} {local:%Y-%m-%d %H:%M:%S}: 카메라 초기화 날짜 → 날짜 미확인으로 둠")
+            return DateResult(None, None, "unknown", None, notes)
         if note:
             notes.append(note)
         if offset is not None and offset != tz.utcoffset(local):

@@ -145,6 +145,47 @@ def test_sony_camera_mp4_is_local_time():
     assert other.taken_at == datetime(2026, 12, 3, 1, 37, 40)
 
 
+def test_gopro_video_is_local_time():
+    """고프로 HERO 동영상은 현지 시간 기록 (2026-12 예전 외장하드 조사 후 박사님 확인)."""
+    tags = {"QuickTime:CreateDate": "2020:05:18 10:00:00", "QuickTime:Model": "HERO7 Black"}
+    r = decide(tags, "video", "GH010713.MP4")
+    assert r.taken_at == datetime(2020, 5, 18, 10, 0, 0)
+    assert any("HERO7 Black" in n and "변환하지 않음" in n for n in r.notes)
+    other = decide({**tags, "QuickTime:Model": "SUPERHERO-X"}, "video", "V.mp4")  # 이름만 비슷한 기종은 UTC
+    assert other.taken_at == datetime(2020, 5, 18, 19, 0, 0)
+
+
+def test_leica_reset_date_goes_to_unknown():
+    """라이카 Digilux1의 시계 초기화 날짜(2002-01-01 0시대)는 믿지 않고 날짜 미확인으로 (박사님 결정)."""
+    tags = {"EXIF:DateTimeOriginal": "2002:01:01 00:03:12", "EXIF:Make": "LEICA", "EXIF:Model": "Digilux1"}
+    r = decide(tags, name="photo01.JPG")
+    assert (r.taken_at, r.source) == (None, "unknown")
+    assert any("카메라 초기화 날짜" in n for n in r.notes)
+    normal = decide({**tags, "EXIF:DateTimeOriginal": "2008:05:05 10:00:00"})  # 시계가 맞은 사진은 그대로
+    assert (normal.taken_at, normal.source) == (datetime(2008, 5, 5, 10, 0, 0), "exif")
+    other_cam = decide({**tags, "EXIF:Make": "Canon", "EXIF:Model": "IXY"})  # 다른 기종의 같은 날짜는 그대로
+    assert other_cam.taken_at == datetime(2002, 1, 1, 0, 3, 12)
+
+
+def test_wmv_asf_date_is_utc():
+    r = decide({"ASF:CreationDate": "2008:11:06 10:51:15Z"}, "video", "강좌.wmv")
+    assert (r.taken_at, r.source) == (datetime(2008, 11, 6, 19, 51, 15), "video_meta")
+    assert r.taken_at_utc == datetime(2008, 11, 6, 10, 51, 15, tzinfo=timezone.utc)
+
+
+def test_old_phone_skm_is_utc():
+    """옛 삼성폰 SKM(3GP 계열): QuickTime 날짜 UTC (실제 파일의 수정일과 9시간 차이로 확인)."""
+    tags = {"QuickTime:CreateDate": "2008:06:26 03:49:16", "QuickTime:MajorBrand": "skm2"}
+    assert decide(tags, "video", "외장동영상0001.skm").taken_at == datetime(2008, 6, 26, 12, 49, 16)
+
+
+@pytest.mark.parametrize("name", ["a.wmv", "b.MPG", "c.mpeg", "d.skm", "e.K3G"])
+def test_old_video_formats_are_media(name):
+    from app.scanner import VIDEO_EXT
+    from pathlib import Path
+    assert Path(name).suffix.lower() in VIDEO_EXT
+
+
 # ── 파일명 ───────────────────────────────────────────────
 
 
