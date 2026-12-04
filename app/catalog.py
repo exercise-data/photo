@@ -18,7 +18,8 @@ from app.db import backup_before_upgrade, ensure_columns, library_path, library_
 from app.drives import DriveInfo, find_drives
 
 CATALOG_FILE = "catalog.db"
-CATALOG_SCHEMA_VERSION = 3  # 2: 타임라인 정보 패널용 항목 추가 (Phase 4), 3: 분류 (Phase 6.6)
+BACKUP_DB_FILE = "backup.db"  # 백업 드라이브의 기준 기록 (app/backup.py)
+CATALOG_SCHEMA_VERSION = 4  # 2: 타임라인 정보 패널용 항목 추가 (Phase 4), 3: 분류 (Phase 6.6), 4: 백업 기록 (Phase 6)
 
 CATALOG_DDL = """
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
@@ -67,6 +68,24 @@ CREATE TABLE IF NOT EXISTS tags (
     updated_at TEXT NOT NULL,
     deleted    INTEGER NOT NULL DEFAULT 0
 );
+-- 백업 기록 (각 백업 드라이브의 backup.db 사본). 백업 드라이브의 revision은 drive_sync에 둔다
+CREATE TABLE IF NOT EXISTS backups (
+    backup_id  TEXT NOT NULL,
+    storage_id TEXT NOT NULL,
+    rel_path   TEXT NOT NULL,
+    sha256     TEXT NOT NULL,
+    file_size  INTEGER NOT NULL,
+    kind       TEXT NOT NULL,
+    backup_rel TEXT NOT NULL,
+    backed_at  TEXT NOT NULL,
+    PRIMARY KEY (backup_id, storage_id, rel_path)
+);
+CREATE INDEX IF NOT EXISTS idx_backups_file ON backups(storage_id, rel_path);
+-- 백업 드라이브별 마지막 백업 시각 (알림용)
+CREATE TABLE IF NOT EXISTS backup_info (
+    backup_id      TEXT PRIMARY KEY,
+    last_backup_at TEXT
+);
 """
 # 분류 칸이 생긴 뒤에 만드는 색인 (개인/업무 필터에서도 타임라인 순서 그대로)
 CATALOG_LATE_DDL = "CREATE INDEX IF NOT EXISTS idx_catalog_cat ON files(category, taken_at, rel_path, drive_id);"
@@ -85,6 +104,7 @@ CATALOG_ADDED_COLUMNS = {
               ("class_at", "TEXT NOT NULL DEFAULT ''")],
 }
 DRIVE_FIELDS = ("drive_id", "role", "label", "seq", "created_at", "last_path", "last_seen_at")
+BACKUP_FIELDS = ("backup_id", "storage_id", "rel_path", "sha256", "file_size", "kind", "backup_rel", "backed_at")
 
 
 def pc_catalog_path() -> Path:
@@ -198,6 +218,47 @@ class Catalog:
             )
             self.conn.execute("INSERT OR REPLACE INTO drive_sync VALUES (?, ?, ?)", (drive_id, library_rev, now_iso()))
 
+    # ── 백업 기록 ──
+
+    def add_backup(self, backup_id: str, storage_id: str, item: dict, backup_rel: str) -> None:
+        """백업 중 1개씩 추가 (백업 드라이브의 backup.db에 적은 뒤)."""
+        with self.conn:
+            self.conn.execute(
+                f"INSERT OR REPLACE INTO backups VALUES ({', '.join('?' for _ in BACKUP_FIELDS)})",
+                (backup_id, storage_id, item["rel_path"], item["sha256"], item["file_size"], item["kind"], backup_rel, now_iso()),
+            )
+
+    def _replace_backup_rows(self, backup_id: str, rows: list[tuple]) -> None:
+        self.conn.execute("DELETE FROM backups WHERE backup_id=?", (backup_id,))
+        self.conn.executemany(f"INSERT INTO backups VALUES ({', '.join('?' for _ in BACKUP_FIELDS)})", rows)
+
+    def _set_last_backup(self, backup_id: str, when: str | None) -> None:
+        """더 나중 시각일 때만 바꾼다."""
+        if when:
+            self.conn.execute(
+                "INSERT INTO backup_info VALUES (?, ?) ON CONFLICT(backup_id) DO UPDATE SET "
+                "last_backup_at=excluded.last_backup_at WHERE excluded.last_backup_at > COALESCE(last_backup_at, '')",
+                (backup_id, when),
+            )
+
+    def sync_backups(self, backup_id: str, bconn: sqlite3.Connection) -> bool:
+        """백업 드라이브의 backup.db를 기준으로 그 드라이브의 백업 기록을 다시 맞춘다. 바뀐 게 없으면 건너뜀."""
+        rev = library_revision(bconn)
+        row = self.conn.execute("SELECT revision FROM drive_sync WHERE drive_id=?", (backup_id,)).fetchone()
+        if row and row[0] == rev:
+            return False
+        rows = bconn.execute(f"SELECT {', '.join(BACKUP_FIELDS[1:])} FROM copies").fetchall()
+        last = bconn.execute("SELECT value FROM meta WHERE key='last_backup_at'").fetchone()
+        with self.conn:
+            self.conn.execute("BEGIN IMMEDIATE")
+            self._replace_backup_rows(backup_id, [(backup_id, *tuple(r)) for r in rows])
+            self._set_last_backup(backup_id, last[0] if last else None)
+            self.conn.execute("INSERT OR REPLACE INTO drive_sync VALUES (?, ?, ?)", (backup_id, rev, now_iso()))
+        return True
+
+    def last_backups(self) -> dict[str, str]:
+        return {r[0]: r[1] for r in self.conn.execute("SELECT backup_id, last_backup_at FROM backup_info")}
+
     def _replace_drive_rows(self, drive_id: str, fields: tuple[str, ...], rows: list[tuple]) -> None:
         """그 드라이브 항목을 rows로 통째로 바꾼다. 단, 이 목록에 더 나중에 적힌 분류는 지키고(아직 드라이브에 못 옮겨 적은 변경),
         호출하는 쪽의 트랜잭션(BEGIN IMMEDIATE) 안에서 쓴다."""
@@ -245,6 +306,7 @@ class Catalog:
             theirs = {r[0]: r[1] for r in other.execute("SELECT key, value FROM meta")}
             stale = int(theirs.get("schema_version") or 1) < CATALOG_SCHEMA_VERSION
             their_cols = {r[1] for r in other.execute("PRAGMA table_info(files)")}
+            their_tables = {r[0] for r in other.execute("SELECT name FROM sqlite_master WHERE type='table'")}
             fields = FILE_FIELDS + CLASS_FIELDS
             select = ", ".join(c if c in their_cols else CLASS_DEFAULTS.get(c, "NULL") for c in fields)
             with self.conn:
@@ -264,6 +326,9 @@ class Catalog:
                         continue
                     rows = other.execute(f"SELECT {select} FROM files WHERE drive_id=?", (s["drive_id"],)).fetchall()
                     self._replace_drive_rows(s["drive_id"], fields, [tuple(r) for r in rows])
+                    if "backups" in their_tables:  # 백업 드라이브의 기록이면 백업 기록도 함께
+                        self._replace_backup_rows(s["drive_id"], [tuple(r) for r in other.execute(
+                            f"SELECT {', '.join(BACKUP_FIELDS)} FROM backups WHERE backup_id=?", (s["drive_id"],))])
                     self.conn.execute(
                         "INSERT OR REPLACE INTO drive_sync VALUES (?, ?, ?)", (s["drive_id"], revision, s["synced_at"])
                     )
@@ -273,6 +338,9 @@ class Catalog:
                         [(r[0], r[1], r[2], r[3], r[4], r[2]) for r in other.execute(
                             "SELECT category, tags, class_at, drive_id, rel_path FROM files WHERE class_at > ''")],
                     )
+                if "backup_info" in their_tables:
+                    for b in other.execute("SELECT backup_id, last_backup_at FROM backup_info"):
+                        self._set_last_backup(b[0], b[1])
                 if (theirs.get("active_set_at") or "") > (self._meta("active_set_at") or ""):
                     self.conn.execute("INSERT OR REPLACE INTO meta VALUES ('active_drive_id', ?)", (theirs["active_drive_id"],))
                     self.conn.execute("INSERT OR REPLACE INTO meta VALUES ('active_set_at', ?)", (theirs["active_set_at"],))
@@ -354,6 +422,8 @@ def connect(extra_paths: list[Path] | tuple = (), write: bool = True) -> Session
                     catalog.sync_from_library(d.drive_id, lib)
                 finally:
                     lib.close()
+            elif d.role == "backup":
+                _sync_backup_drive(catalog, d)
         session = Session(catalog, drives)
         session.save_copies()
         return session
@@ -368,6 +438,18 @@ def connect(extra_paths: list[Path] | tuple = (), write: bool = True) -> Session
         finally:
             lib.close()
     return Session(catalog, drives)
+
+
+def _sync_backup_drive(catalog: Catalog, d: DriveInfo) -> None:
+    """백업 드라이브의 backup.db(있을 때만)로 백업 기록을 맞춘다. 없으면 아무것도 만들지 않는다."""
+    path = Path(d.root) / APP_DIR_NAME / BACKUP_DB_FILE
+    if not path.is_file():
+        return
+    conn = sqlite3.connect(path, timeout=30)
+    try:
+        catalog.sync_backups(d.drive_id, conn)
+    finally:
+        conn.close()
 
 
 def _open_library_snapshot(path: Path) -> sqlite3.Connection | None:
