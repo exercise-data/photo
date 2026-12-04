@@ -509,6 +509,7 @@ function setInfoVisible(on) {
   localStorage.setItem("lb-info", on ? "1" : "0");
   $("lb-info").hidden = !on;
   $("lightbox").classList.toggle("with-info", on);
+  $("lb-info-toggle").classList.toggle("on", on);  // [정보] 단추를 켜진 상태로 표시
 }
 
 function preload(idx) {

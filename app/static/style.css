@@ -1,7 +1,7 @@
 /* PhotoArchive 화면 색 (2026-12-04 밝은 화면으로 바꿈)
    - 바탕은 흰색 계열, 구역(위쪽 막대·월 막대·카드)은 은은한 회청색으로 나눈다.
    - 기능별 색: 개인용 = 초록, 업무용 = 파랑, 고르기·주요 단추 = 하늘빛 파랑(박사님 선호, 2026-12-04), 내보내기 = 주황, 경고 = 호박색, 위험 = 빨강.
-   - 크게 보기의 사진 영역만 어둡게 둔다(사진이 잘 보이도록). */
+   - 크게 보기도 같은 밝은 색(사진 둘레는 옅은 회청색). */
 :root {
   --bg: #f6f8fb;          /* 바탕 */
   --panel: #ffffff;       /* 카드·메뉴 */
@@ -252,21 +252,20 @@ main { flex: 1; display: flex; min-height: 0; position: relative; }
 .empty code { background: var(--panel-2); padding: 2px 6px; border-radius: 4px; color: var(--text); }
 .empty .btn { margin-top: 6px; }
 
-/* ── 크게 보기: 사진 영역은 어둡게, 정보 패널은 밝게 ── */
-.lightbox { position: fixed; inset: 0; background: #15171b; display: flex; flex-direction: column; z-index: 10; }
+/* ── 크게 보기: 다른 화면과 같은 밝은 색 (박사님 요청, 2026-12-04) ── */
+.lightbox { position: fixed; inset: 0; background: var(--bg); display: flex; flex-direction: column; z-index: 10; }
 .lightbox[hidden] { display: none; }
-.lb-bar { display: flex; align-items: center; gap: 12px; padding: 8px 14px; background: #1d2026; }
-.lb-title { flex: 1; color: #a8b0bc; }
-.lb-title b { color: #f1f3f6; margin-right: 8px; }
+.lb-bar { display: flex; align-items: center; gap: 12px; padding: 8px 14px; background: var(--panel); border-bottom: 1px solid var(--line); }
+.lb-title { flex: 1; color: var(--muted); }
+.lb-title b { color: var(--accent); margin-right: 8px; }
 .lb-actions { display: flex; gap: 6px; }
-.lb-actions button { background: #2b2f37; border-color: #3b404a; color: #e8eaee; }
-.lb-actions button:hover { background: #353a44; border-color: #6fb3e8; }
-.lb-actions button:disabled { background: #2b2f37; }
+.lb-actions button.on { color: var(--accent); background: var(--accent-soft); border-color: var(--accent-line); }
 .lb-body { flex: 1; display: flex; min-height: 0; }
 .lb-stage { flex: 1; display: flex; align-items: center; justify-content: center; min-width: 0; padding: 0 56px 16px;
   position: relative; }
-.lb-stage img, .lb-stage video { max-width: 100%; max-height: 100%; object-fit: contain; }
-.lb-stage .faded { filter: blur(1px) brightness(.45); width: min(100%, 960px); height: auto; }
+.lb-stage img, .lb-stage video { max-width: 100%; max-height: 100%; object-fit: contain; border-radius: 4px;
+  box-shadow: 0 2px 12px rgba(30, 40, 60, .18); }
+.lb-stage .faded { filter: blur(1px) brightness(.8) opacity(.6); width: min(100%, 960px); height: auto; }
 .lb-msg { position: absolute; max-width: 460px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px;
   padding: 18px 22px; text-align: center; line-height: 1.7; word-break: keep-all; box-shadow: var(--shadow); }
 .lb-msg b { display: block; font-size: 16px; margin-bottom: 4px; }
@@ -278,8 +277,8 @@ main { flex: 1; display: flex; min-height: 0; position: relative; }
 .lb-info dd { margin: 0; overflow-wrap: anywhere; word-break: keep-all; }
 .lb-info .note { color: var(--muted); font-size: 12px; }
 .lb-nav { position: absolute; top: 50%; transform: translateY(-50%); font-size: 34px; line-height: 1; padding: 10px 14px;
-  background: rgba(255, 255, 255, .14); border: none; color: #fff; }
-.lb-nav:hover { background: rgba(255, 255, 255, .26); }
+  background: var(--panel); border: 1px solid var(--line); color: var(--accent); border-radius: 8px; }
+.lb-nav:hover { background: var(--accent-soft); border-color: var(--accent-line); }
 .lb-nav.prev { left: 8px; }
 .lb-nav.next { right: 8px; }
 .lightbox.with-info .lb-nav.next { right: 338px; }
