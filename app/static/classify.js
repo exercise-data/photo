@@ -75,7 +75,7 @@ async function loadClasses() {
 function selPayload(ids) {
   if (ids) return { ids };
   return { ranges: C.sel.r, total: S.total, order: S.order, type: S.type || null, review: S.review,
-    drive: S.drive || null, cat: S.cat || null, tags: S.tags.length ? S.tags : null };
+    drive: S.drive || null, cat: S.cat || null, tags: S.tags.length ? S.tags : null, unbacked: S.unbacked };
 }
 
 // 분류 바꾸기. 상위가 바뀌어 하위 분류가 빠지면 먼저 묻는다 (PRD F12.2). 바꿨으면 true.

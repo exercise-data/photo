@@ -61,6 +61,7 @@ class SelIn(BaseModel):
     drive: str | None = None
     cat: str | None = None
     tags: list[str] | None = None
+    unbacked: bool = False
 
 
 class ClassifyIn(BaseModel):
@@ -105,7 +106,7 @@ def resolve(sel: SelIn) -> list[str]:
     else:
         if not sel.ranges:
             raise HTTPException(400, "고른 사진이 없습니다")
-        f = ListFilter.parse(sel.type, sel.review, sel.drive, sel.cat, sel.tags)
+        f = ListFilter.parse(sel.type, sel.review, sel.drive, sel.cat, sel.tags, sel.unbacked)
         conn = read_catalog()
         try:
             total = count(conn, f)

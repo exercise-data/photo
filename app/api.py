@@ -277,9 +277,9 @@ def create_app(extra_paths: list[Path] | tuple = (), background: bool = True) ->
 
     @app.get("/api/days")
     def days(order: str = Query("asc", pattern="^(asc|desc)$"), type: str | None = None, review: bool = False,
-             drive: str | None = None, cat: str | None = None, tags: str | None = None):
+             drive: str | None = None, cat: str | None = None, tags: str | None = None, unbacked: bool = False):
         """날짜별 개수 (화면 배치·연/월 탐색 막대용). 날짜를 모르는 항목은 day=null로 맨 끝."""
-        where, args = ListFilter.parse(type, review, drive, cat, tags).where()
+        where, args = ListFilter.parse(type, review, drive, cat, tags, unbacked).where()
         direction = "DESC" if order == "desc" else ""
         conn = read_catalog()
         try:
@@ -296,10 +296,10 @@ def create_app(extra_paths: list[Path] | tuple = (), background: bool = True) ->
     @app.get("/api/items")
     def items(offset: int = Query(0, ge=0), limit: int = Query(200, ge=1, le=1000),
               order: str = Query("asc", pattern="^(asc|desc)$"), type: str | None = None, review: bool = False,
-              drive: str | None = None, cat: str | None = None, tags: str | None = None):
+              drive: str | None = None, cat: str | None = None, tags: str | None = None, unbacked: bool = False):
         conn = read_catalog()
         try:
-            rows = page(conn, ListFilter.parse(type, review, drive, cat, tags), order, offset, limit, ITEM_COLUMNS)
+            rows = page(conn, ListFilter.parse(type, review, drive, cat, tags, unbacked), order, offset, limit, ITEM_COLUMNS)
             alive = set(live_tags(conn))
         finally:
             conn.close()
@@ -316,9 +316,15 @@ def create_app(extra_paths: list[Path] | tuple = (), background: bool = True) ->
         conn = read_catalog()
         try:
             tags = live_tags(conn)
+            backups = [{"label": r[0], "at": r[1]} for r in conn.execute(
+                "SELECT COALESCE(d.label, substr(b.backup_id, 1, 8)), b.backed_at FROM backups b "
+                "LEFT JOIN drives d ON d.drive_id = b.backup_id "
+                "WHERE b.storage_id=? AND b.rel_path=? AND b.sha256=? ORDER BY d.seq, d.label",
+                (it["drive_id"], it["rel_path"], it["sha256"]))]
         finally:
             conn.close()
         return {
+            "backups": backups,
             "category": it["category"],
             "tags": [{"id": t, "name": tags[t]["name"], "parent": tags[t]["parent"]}
                      for t in split_tags(it["tags"]) if t in tags],

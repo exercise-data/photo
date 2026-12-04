@@ -15,7 +15,10 @@ ORDER_SQL = {
     "desc": "ORDER BY taken_at DESC, rel_path DESC, drive_id DESC",
 }
 UNDATED_ORDER_SQL = {"asc": "ORDER BY rel_path, drive_id", "desc": "ORDER BY rel_path DESC, drive_id DESC"}
-REVIEW_SOURCES = ("mtime", "unknown")  # 날짜를 확인해 볼 필요가 있는 항목 (PRD F7.6)
+REVIEW_SOURCES = ("mtime", "unknown")
+# 백업 기록(통합 목록 backups)에 같은 위치·같은 내용이 없는 항목
+UNBACKED_SQL = ("NOT EXISTS (SELECT 1 FROM backups b WHERE b.storage_id = files.drive_id "
+                "AND b.rel_path = files.rel_path AND b.sha256 = files.sha256)")  # 날짜를 확인해 볼 필요가 있는 항목 (PRD F7.6)
 
 
 @dataclass
@@ -25,14 +28,15 @@ class ListFilter:
     drive: str | None = None         # 보관 드라이브 하나만
     cat: str | None = None           # personal / work
     tags: list[str] = field(default_factory=list)  # 하위 분류 id (하나라도 붙은 사진)
+    unbacked: bool = False           # 어느 백업 드라이브에도 백업 안 된 것만 (Phase 6)
 
     @classmethod
     def parse(cls, type_: str | None = None, review: bool = False, drive: str | None = None, cat: str | None = None,
-              tags: str | list[str] | None = None) -> ListFilter:
+              tags: str | list[str] | None = None, unbacked: bool = False) -> ListFilter:
         if isinstance(tags, str):
             tags = [t for t in tags.split(",") if t]
         return cls(type_ or None, bool(review), drive or None, cat if cat in CATEGORIES else None,
-                    [t for t in (tags or []) if TAG_ID_RE.match(t)])
+                    [t for t in (tags or []) if TAG_ID_RE.match(t)], bool(unbacked))
 
     def where(self, extra: str | None = None) -> tuple[str, list]:
         conds, args = ([extra] if extra else []), []
@@ -52,6 +56,8 @@ class ListFilter:
         if self.tags:
             conds.append("(" + " OR ".join("tags LIKE ?" for _ in self.tags) + ")")
             args += [f"%,{t},%" for t in self.tags]
+        if self.unbacked:
+            conds.append(UNBACKED_SQL)
         return (" WHERE " + " AND ".join(conds) if conds else ""), args
 
 

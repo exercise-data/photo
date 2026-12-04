@@ -23,7 +23,7 @@ const scroller = $("scroller");
 const canvas = $("canvas");
 
 const S = {
-  order: localStorage.getItem("order") || "asc", type: "", drive: "", review: false,
+  order: localStorage.getItem("order") || "asc", type: "", drive: "", review: false, unbacked: false,
   cat: "", tags: [],     // 분류 필터 (classify.js)
   days: [], sections: [], total: 0, cols: 2, tile: TARGET,
   pages: new Map(),      // 페이지 번호 → 항목 배열 (null이면 받아오는 중)
@@ -64,6 +64,7 @@ function query(extra = {}) {
   const p = new URLSearchParams({ order: S.order, ...extra });
   if (S.type) p.set("type", S.type);
   if (S.review) p.set("review", "true");
+  if (S.unbacked) p.set("unbacked", "true");
   if (S.drive) p.set("drive", S.drive);
   if (S.cat) p.set("cat", S.cat);
   if (S.tags.length) p.set("tags", S.tags.join(","));
@@ -334,7 +335,7 @@ function showEmpty() {
   const e = $("empty");
   e.hidden = S.total > 0;
   if (S.total > 0) return;
-  const filtered = S.type || S.review || S.drive || S.cat || S.tags.length;
+  const filtered = S.type || S.review || S.unbacked || S.drive || S.cat || S.tags.length;
   const hasStorage = [...S.drives.values()].some((d) => d.role === "storage");
   e.innerHTML = filtered
     ? "조건에 맞는 항목이 없습니다."
@@ -493,6 +494,7 @@ function fillInfo(d) {
     ["용량", fmtSize(d.file_size)],
     ["보관 드라이브", `${d.drive_label} (${d.connected ? "연결됨" : "연결 안 됨"})`],
     ["보관 위치", d.rel_path],
+    ["백업", d.backups.length ? d.backups.map((b) => `${b.label} (${b.at.slice(0, 10)})`).join(", ") : "아직 백업 안 됨"],
   ];
   const dl = el("dl");
   for (const [k, v, note] of rows) {
@@ -611,6 +613,7 @@ function bindUI() {
   $("f-type").onchange = (e) => { S.type = e.target.value; loadDays(); };
   $("f-drive").onchange = (e) => { S.drive = e.target.value; loadDays(); };
   $("f-review").onchange = (e) => { S.review = e.target.checked; loadDays(); };
+  $("f-unbacked").onchange = (e) => { S.unbacked = e.target.checked; loadDays(); };
   const orderBtn = $("f-order");
   const showOrder = () => { orderBtn.textContent = S.order === "asc" ? "오래된 순" : "최신 순"; };
   showOrder();

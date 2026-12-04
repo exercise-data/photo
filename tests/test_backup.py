@@ -238,3 +238,33 @@ def test_backup_records_restored_from_drive_copy(archived):
     assert n == NEW_COUNT
     session.catalog.close()
     assert run_backup().copied == 0
+
+
+# ── 타임라인 연결 (정보 패널의 백업 여부, '백업 안 된 것만' 필터) ──
+
+
+def test_timeline_shows_backup_state(archived):
+    from fastapi.testclient import TestClient
+
+    from app import api
+
+    s1, b1 = archived
+    rows = library(s1.root)
+    calls = {"n": 0}
+
+    def stop_after_five():
+        calls["n"] += 1
+        return calls["n"] > 5
+
+    run_backup(should_stop=stop_after_five)  # 5개만 백업된 상태
+    with TestClient(api.create_app(background=False), base_url="http://127.0.0.1") as c:
+        everything = c.get("/api/items", params={"limit": 1000}).json()["items"]
+        unbacked = c.get("/api/items", params={"limit": 1000, "unbacked": "true"}).json()["items"]
+        assert len(everything) == NEW_COUNT
+        assert len(unbacked) == NEW_COUNT - 5
+        assert c.get("/api/days", params={"unbacked": "true"}).json()["total"] == NEW_COUNT - 5
+        backed = next(i for i in everything if i["id"] not in {u["id"] for u in unbacked})
+        detail = c.get(f"/api/item/{backed['id']}").json()
+        assert [b["label"] for b in detail["backups"]] == ["백업1"]
+        assert c.get(f"/api/item/{unbacked[0]['id']}").json()["backups"] == []
+    assert len(rows) == NEW_COUNT
