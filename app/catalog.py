@@ -86,6 +86,12 @@ CREATE TABLE IF NOT EXISTS backup_info (
     backup_id      TEXT PRIMARY KEY,
     last_backup_at TEXT
 );
+-- 드라이브별 마지막 점검 시각·결과 요약 (알림용)
+CREATE TABLE IF NOT EXISTS verify_info (
+    drive_id         TEXT PRIMARY KEY,
+    last_verified_at TEXT,
+    summary          TEXT
+);
 """
 # 분류 칸이 생긴 뒤에 만드는 색인 (개인/업무 필터에서도 타임라인 순서 그대로)
 CATALOG_LATE_DDL = "CREATE INDEX IF NOT EXISTS idx_catalog_cat ON files(category, taken_at, rel_path, drive_id);"
@@ -256,6 +262,22 @@ class Catalog:
             self.conn.execute("INSERT OR REPLACE INTO drive_sync VALUES (?, ?, ?)", (backup_id, rev, now_iso()))
         return True
 
+    def set_last_verified(self, drive_id: str, when: str, summary: str) -> None:
+        with self.conn:
+            self._set_last_verified(drive_id, when, summary)
+
+    def _set_last_verified(self, drive_id: str, when: str | None, summary: str | None) -> None:
+        if when:
+            self.conn.execute(
+                "INSERT INTO verify_info VALUES (?, ?, ?) ON CONFLICT(drive_id) DO UPDATE SET "
+                "last_verified_at=excluded.last_verified_at, summary=excluded.summary "
+                "WHERE excluded.last_verified_at > COALESCE(last_verified_at, '')",
+                (drive_id, when, summary),
+            )
+
+    def last_verifications(self) -> dict[str, dict]:
+        return {r[0]: {"at": r[1], "summary": r[2]} for r in self.conn.execute("SELECT * FROM verify_info")}
+
     def last_backups(self) -> dict[str, str]:
         return {r[0]: r[1] for r in self.conn.execute("SELECT backup_id, last_backup_at FROM backup_info")}
 
@@ -341,6 +363,9 @@ class Catalog:
                 if "backup_info" in their_tables:
                     for b in other.execute("SELECT backup_id, last_backup_at FROM backup_info"):
                         self._set_last_backup(b[0], b[1])
+                if "verify_info" in their_tables:
+                    for v in other.execute("SELECT drive_id, last_verified_at, summary FROM verify_info"):
+                        self._set_last_verified(v[0], v[1], v[2])
                 if (theirs.get("active_set_at") or "") > (self._meta("active_set_at") or ""):
                     self.conn.execute("INSERT OR REPLACE INTO meta VALUES ('active_drive_id', ?)", (theirs["active_drive_id"],))
                     self.conn.execute("INSERT OR REPLACE INTO meta VALUES ('active_set_at', ?)", (theirs["active_set_at"],))
