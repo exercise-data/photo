@@ -1,6 +1,6 @@
 /* PhotoArchive 화면 색 (2026-12-04 밝은 화면으로 바꿈)
    - 바탕은 흰색 계열, 구역(위쪽 막대·월 막대·카드)은 은은한 회청색으로 나눈다.
-   - 기능별 색: 개인용 = 초록, 업무용 = 파랑, 고르기·주요 단추 = 보라, 내보내기 = 주황, 경고 = 호박색, 위험 = 빨강.
+   - 기능별 색: 개인용 = 초록, 업무용 = 파랑, 고르기·주요 단추 = 하늘빛 파랑(박사님 선호, 2026-12-04), 내보내기 = 주황, 경고 = 호박색, 위험 = 빨강.
    - 크게 보기의 사진 영역만 어둡게 둔다(사진이 잘 보이도록). */
 :root {
   --bg: #f6f8fb;          /* 바탕 */
@@ -11,8 +11,10 @@
   --line-2: #c8d2de;
   --text: #1e2833;
   --muted: #687586;
-  --accent: #6b4fd8;      /* 고르기·주요 단추 (보라) */
-  --accent-soft: #efebfd;
+  --accent: #0b74c4;      /* 고르기·주요 단추 (하늘빛 파랑 — 업무용 파랑보다 밝고 맑은 쪽) */
+  --accent-soft: #e6f2fc;
+  --accent-line: #a9d0f0;
+  --accent-dark: #095fa1;
   --personal: #1f9a55;    /* 개인용 (초록) */
   --personal-soft: #e6f6ec;
   --personal-line: #9fd8b5;
@@ -42,10 +44,10 @@ html, body { height: 100%; margin: 0; }
 body { background: var(--bg); color: var(--text); display: flex; flex-direction: column; font-size: 14px; }
 button, select, .btn { font: inherit; color: var(--text); background: var(--panel); border: 1px solid var(--line-2);
   border-radius: 6px; padding: 5px 10px; cursor: pointer; text-decoration: none; display: inline-block; line-height: 1.4; }
-button:hover, select:hover, .btn:hover { border-color: var(--accent); background: #faf9ff; }
+button:hover, select:hover, .btn:hover { border-color: var(--accent); background: #f5faff; }
 button:disabled { opacity: .45; cursor: default; border-color: var(--line); background: var(--panel); }
 button.primary, .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
-button.primary:hover:not(:disabled), .btn.primary:hover { background: #5a3fc4; }
+button.primary:hover:not(:disabled), .btn.primary:hover { background: var(--accent-dark); }
 button.danger { background: var(--bad); border-color: var(--bad); color: #fff; }
 button.danger:hover { background: #b83030; }
 button.small, .btn.small { padding: 2px 8px; font-size: 12.5px; }
@@ -91,8 +93,8 @@ code { background: var(--panel-2); padding: 1px 5px; border-radius: 4px; font-si
 /* ── 화면 전환 탭 ── */
 .tabs { display: flex; gap: 2px; }
 .tabs a { color: var(--muted); text-decoration: none; padding: 5px 11px; border-radius: 6px; white-space: nowrap; }
-.tabs a:hover { color: var(--text); background: var(--panel-2); }
-.tabs a.current { color: var(--accent); background: var(--accent-soft); box-shadow: inset 0 -2px 0 var(--accent); font-weight: 600; }
+.tabs a:hover { color: var(--accent); background: #f2f8fd; }
+.tabs a.current { color: var(--accent); background: var(--accent-soft); font-weight: 600; }  /* 연한 파랑 바탕만 (음영·그림자 없이) */
 body:not([data-view="timeline"]) #filters, body:not([data-view="timeline"]) #summary { display: none; }
 .job.link { cursor: pointer; text-decoration: underline dotted; }
 
@@ -182,7 +184,7 @@ ul.plain { margin: 6px 0; padding-left: 18px; }
 .drive-card.on .dot { background: var(--ok); border-color: var(--ok); }
 .tag { font-size: 11.5px; padding: 1px 7px; border-radius: 999px; background: var(--panel-2); border: 1px solid var(--line);
   color: var(--muted); }
-.tag.active { color: var(--accent); border-color: #c9bdf4; background: var(--accent-soft); }
+.tag.active { color: var(--accent); border-color: var(--accent-line); background: var(--accent-soft); }
 .dc-where, .dc-meta { color: var(--muted); font-size: 13px; margin-top: 4px; }
 .usage { display: flex; align-items: center; gap: 10px; margin-top: 6px; font-size: 13px; }
 .usage .bar { flex: 0 0 220px; }
@@ -258,7 +260,7 @@ main { flex: 1; display: flex; min-height: 0; position: relative; }
 .lb-title b { color: #f1f3f6; margin-right: 8px; }
 .lb-actions { display: flex; gap: 6px; }
 .lb-actions button { background: #2b2f37; border-color: #3b404a; color: #e8eaee; }
-.lb-actions button:hover { background: #353a44; border-color: #8f7bec; }
+.lb-actions button:hover { background: #353a44; border-color: #6fb3e8; }
 .lb-actions button:disabled { background: #2b2f37; }
 .lb-body { flex: 1; display: flex; min-height: 0; }
 .lb-stage { flex: 1; display: flex; align-items: center; justify-content: center; min-width: 0; padding: 0 56px 16px;
@@ -284,8 +286,8 @@ main { flex: 1; display: flex; min-height: 0; position: relative; }
 
 /* ── 분류 (Phase 6.6) ── */
 #f-class.on { border-color: var(--accent); color: var(--accent); background: var(--accent-soft); font-weight: 600; }
-.undo { color: var(--accent); border-color: #c9bdf4; background: var(--accent-soft); font-weight: 600; }
-.undo:hover { background: #e3dcfb; }
+.undo { color: var(--accent); border-color: var(--accent-line); background: var(--accent-soft); font-weight: 600; }
+.undo:hover { background: #d6eafa; }
 body:not([data-view="timeline"]):not([data-view="classes"]) .undo { display: none; }
 /* 고르기 동그라미: 마우스를 올리거나 고르는 중일 때 보임 */
 .tile .tick { position: absolute; left: 5px; top: 5px; width: 22px; height: 22px; border-radius: 50%;
@@ -309,7 +311,7 @@ body:not([data-view="timeline"]):not([data-view="classes"]) .undo { display: non
 .months a span { flex: 1; }
 /* 고른 사진 막대 */
 .selbar { position: absolute; left: 50%; bottom: 16px; transform: translateX(-50%); display: flex; align-items: center; gap: 6px;
-  background: var(--panel); border: 1px solid #c9bdf4; border-radius: 12px; padding: 8px 12px; box-shadow: var(--shadow);
+  background: var(--panel); border: 1px solid var(--accent-line); border-radius: 12px; padding: 8px 12px; box-shadow: var(--shadow);
   z-index: 4; white-space: nowrap; }
 .selbar .sep { width: 1px; height: 22px; background: var(--line); margin: 0 4px; }
 .selbar b { min-width: 72px; color: var(--accent); }
