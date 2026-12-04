@@ -3,11 +3,14 @@
    loadDays, applyStatus.  화면 전환은 주소의 # 뒤 (#/import, #/drives …)로 한다. */
 "use strict";
 
-const VIEWS = ["timeline", "import", "drives", "classes", "settings", "help"];
+const VIEWS = ["timeline", "import", "drives", "backup", "classes", "settings", "help"];
 const TASK_MS = 700;  // 작업 진행 중 진행률 확인 주기
-const KIND_KO = { survey: "기종 조사", preview: "미리보기", import: "가져오기", resume: "이어하기", export: "내보내기" };
-const importTask = (t) => (t && t.kind !== "export" ? t : null);  // 가져오기 화면이 보여 줄 작업 (내보내기는 classify.js가)
-const PHASE_KO = { analyze: "파일 정보 읽는 중", check: "중복 확인 중", copy: "복사 중" };
+const KIND_KO = { survey: "기종 조사", preview: "미리보기", import: "가져오기", resume: "이어하기", export: "내보내기",
+  backup: "백업", verify: "점검", restore: "되살리기" };
+// 가져오기 화면이 보여 줄 작업 (내보내기는 classify.js, 백업·점검·되살리기는 backup.js가)
+const importTask = (t) => (t && !["export", "backup", "verify", "restore"].includes(t.kind) ? t : null);
+const PHASE_KO = { analyze: "파일 정보 읽는 중", check: "중복 확인 중", copy: "복사 중",
+  backup: "백업 복사 중", verify: "파일 다시 읽는 중", restore: "되살리는 중" };
 const ROLE_KO = { storage: "보관", backup: "백업" };
 const TOOL_INFO = {
   exiftool: ["ExifTool", "사진·동영상의 촬영일시·기종을 읽습니다 (꼭 필요)", "winget install --id OliverBetz.ExifTool --exact"],
@@ -29,6 +32,7 @@ const UI = {
   drives: null, lowSpace: 0, drivesKey: "",
   renaming: null,          // 이름 바꾸는 중인 drive_id
   regPath: "", check: null, prompt: null,
+  snoozed: new Set(JSON.parse(sessionStorage.getItem("snoozed") || "[]")),  // '나중에'를 누른 알림
 };
 
 // ── 도움 함수 ────────────────────────────────────────────
@@ -104,6 +108,15 @@ function renderBanners() {
         드라이브를 연결하면 몇 초 안에 자동으로 알아챕니다. (이미 보관된 사진 보기는 계속할 수 있습니다)</div>`);
     }
   }
+  if (UI.view === "timeline") {  // 마지막 백업·점검이 오래됨 (PRD F9.7·F10.5) — '나중에'를 누르면 이번 실행 동안 숨김
+    for (const r of st.reminders || []) {
+      const key = `${r.kind}:${r.drive_id}`;
+      if (UI.snoozed.has(key)) continue;
+      const what = r.kind === "backup" ? `${esc(r.label)}을(를) 연결하고 백업하세요.` : "점검을 권합니다.";
+      out.push(`<div class="banner warn">${esc(r.text)}. ${what} <a class="btn small primary" href="#/backup">백업·점검 화면으로</a>
+        <button class="small" data-act="snooze" data-key="${esc(key)}">나중에</button></div>`);
+    }
+  }
   for (const j of UI.unfinished) {
     const name = j.source_label || j.source_roots.join(", ");
     const buttons = UI.confirmDiscard === j.id
@@ -140,6 +153,7 @@ function onStatus(st) {
   const it = importTask(st.task);
   if (it && (!UI.task || it.id !== UI.task.id || it.status !== UI.task.status)) taskChanged(it);
   if (isRunning(it) && UI.view === "import") taskLoop();
+  onBackupStatus(st);  // backup.js
   const key = st.drives.map((d) => [d.drive_id, d.connected, d.label, d.active, d.files].join(",")).join("|");
   if (key !== UI.drivesKey) {
     UI.drivesKey = key;
@@ -842,6 +856,15 @@ function buildHelp() {
       <li>잘못 바꾸면 위쪽 <b>↶ 되돌리기</b>(Ctrl+Z)로 취소합니다.</li>
       <li><b>내보내기</b>는 고른 사진을 다른 폴더(예: 강의 자료 폴더)로 <b>복사</b>합니다. 보관 드라이브의 사진은 그대로이고,
         받는 폴더의 기존 파일은 덮어쓰지 않습니다. 보관·백업 드라이브 안이나 원본 폴더로는 내보낼 수 없습니다.</li></ul></div>
+    <div class="card"><h2>백업과 점검</h2><ul>
+      <li>보관 드라이브와 <b>다른</b> 외장하드를 <a href="#/drives">드라이브</a> 화면에서 <b>백업용</b>으로 등록합니다.
+        보관 드라이브 이상 용량이 좋고, 평소에는 빼서 따로 보관합니다.</li>
+      <li>가끔 백업 드라이브를 연결하고 <a href="#/backup">백업·점검</a> 화면에서 <b>백업 시작</b>을 누르면, 아직 백업되지 않은 사진만 복사합니다.
+        백업 드라이브 안에는 <code>보관1_xxxxxxxx/연/연-월/…</code>처럼 보관 드라이브와 같은 구조로 들어갑니다.</li>
+      <li><b>점검</b>은 파일을 다시 읽어 기록과 같은지 확인합니다(읽기만 함). 손상·누락이 있으면 정상본이 있는 드라이브를 연결하고
+        목록에서 골라 <b>되살리기</b>를 누릅니다. 손상된 파일은 지우지 않고 <code>.photoarchive/quarantine</code>으로 옮겨 둡니다.</li>
+      <li>마지막 백업·점검이 설정의 알림 주기(기본 6개월)를 넘으면 타임라인 위에 안내가 나옵니다.</li>
+      <li>타임라인의 <b>'백업 안 된 것만'</b>으로 아직 백업되지 않은 사진을 볼 수 있고, 사진 정보에서 어느 백업 드라이브에 있는지 보입니다.</li></ul></div>
     <div class="card"><h2>안드로이드 폰 사진 가져오기</h2>
       <p>폰은 PC에 연결해도 일반 드라이브(E:, F:)처럼 보이지 않아서(MTP 방식) 이 프로그램이 직접 읽지 않습니다.
         먼저 PC로 복사한 뒤 가져옵니다.</p>
@@ -886,6 +909,7 @@ function route() {
     else if (view === "drives") enterDrives();
     else if (view === "settings") enterSettings().catch((e) => toast(e.message));
     else if (view === "classes") enterClasses();
+    else if (view === "backup") enterBackup();
     else scroller.focus();
   } catch (e) {
     toast(e.message);
@@ -897,12 +921,18 @@ async function initScreens() {
   buildDrives();
   buildSettings();
   buildHelp();
+  initBackup();
   bindImport();
   bindDrives();
   bindActs($("banners"), {
     resume: (b) => startTask("resume", { job_id: Number(b.dataset.job) }),
     discard: (b) => { UI.confirmDiscard = Number(b.dataset.job); renderBanners(); },
     "discard-no": () => { UI.confirmDiscard = null; renderBanners(); },
+    snooze: (b) => {
+      UI.snoozed.add(b.dataset.key);
+      sessionStorage.setItem("snoozed", JSON.stringify([...UI.snoozed]));
+      renderBanners();
+    },
     "discard-yes": async (b) => {
       await post(`/api/jobs/${b.dataset.job}/discard`);
       UI.confirmDiscard = null;
@@ -910,7 +940,11 @@ async function initScreens() {
       await loadUnfinished();
     },
   });
-  $("job").addEventListener("click", () => { if (isRunning(importTask(UI.status?.task))) location.hash = "#/import"; });
+  $("job").addEventListener("click", () => {
+    const t = UI.status?.task;
+    if (isRunning(importTask(t))) location.hash = "#/import";
+    else if (isRunning(t) && ["backup", "verify", "restore"].includes(t.kind)) location.hash = "#/backup";
+  });
   try {
     UI.settings = await getJSON("/api/settings");
     if (!localStorage.getItem("order")) setOrder(UI.settings.default_order, false);

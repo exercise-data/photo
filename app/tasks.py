@@ -20,6 +20,18 @@ from app.importer import ImportAbort, ImportReport
 from app.survey import NO_MODEL, ModelSummary
 
 
+# 파일과 파일 사이에서만 멈추는 단계 (should_stop으로 확인). 그 밖의 단계는 진행 알림 때 바로 멈춘다
+SAFE_STOP_PHASES = ("copy", "backup", "verify", "restore")
+
+
+def _abort_errors() -> tuple[type[Exception], ...]:
+    """시작할 수 없는 상황(안내 문구를 그대로 화면에): 백업·점검 쪽 것은 순환 import를 피해 여기서 가져온다."""
+    from app.backup import BackupAbort
+    from app.verify import VerifyAbort
+
+    return (BackupAbort, VerifyAbort)
+
+
 class TaskCancelled(Exception):
     """분석 단계에서 취소됨 (아직 아무것도 복사하지 않은 상태)."""
 
@@ -31,7 +43,7 @@ class TaskBusy(Exception):
 @dataclass
 class Task:
     id: int
-    kind: str  # survey / preview / import / resume
+    kind: str  # survey / preview / import / resume / export / backup / verify / restore
     params: dict
     status: str = "running"  # running / paused / done / error / cancelled
     phase: str | None = None  # analyze / check / copy
@@ -122,7 +134,7 @@ class TaskRunner:
             if total_bytes:
                 task.bytes_total = total_bytes
             task.bytes_done += size
-            if phase != "copy":  # 분석·확인 단계는 바로 멈춰도 안전 (아직 복사 전)
+            if phase not in SAFE_STOP_PHASES:  # 분석·확인 단계는 바로 멈춰도 안전 (아직 복사 전)
                 self._wait_if_paused(task)
                 if self._cancel.is_set():
                     raise TaskCancelled()
@@ -137,7 +149,7 @@ class TaskRunner:
             status = "cancelled" if self._cancel.is_set() else "done"
         except TaskCancelled:
             status = "cancelled"
-        except ImportAbort as e:
+        except (ImportAbort, *_abort_errors()) as e:
             status, task.error = "error", str(e)
         except Exception as e:  # 예상하지 못한 오류: 화면에 알리고 서버는 계속
             traceback.print_exc()

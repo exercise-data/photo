@@ -24,6 +24,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from app import __version__
+from app.api_backup import add_backup_routes, status_reminders
 from app.api_classify import add_classify_routes
 from app.api_manage import add_manage_routes
 from app.catalog import Catalog, connect, pc_catalog_path, read_catalog
@@ -356,6 +357,7 @@ def create_app(extra_paths: list[Path] | tuple = (), background: bool = True) ->
             "tools": {name: find_tool(name) is not None for name in ("exiftool", "ffmpeg")},
             "task": runner.task.to_dict() if runner.task else None,
             "undo": (u.label if (u := state.undo.peek()) else None),
+            "reminders": status_reminders(),  # 마지막 백업·점검이 오래된 드라이브 (Phase 6)
         }
 
     @app.post("/api/refresh")
@@ -419,5 +421,6 @@ def create_app(extra_paths: list[Path] | tuple = (), background: bool = True) ->
 
     add_manage_routes(app, state, runner)
     add_classify_routes(app, state, runner)
+    add_backup_routes(app, state, runner)
     app.mount("/", StaticFiles(directory=STATIC_DIR, html=True), name="static")
     return app

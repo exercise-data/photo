@@ -179,9 +179,10 @@ def _sources(session: Session, drive: DriveInfo, sha: str) -> list[str]:
     return sorted({r[0] for r in rows})
 
 
-def run_verify(drive_name: str | None = None, restart: bool = False, progress=None, should_stop=None) -> VerifyReport:
+def run_verify(drive_name: str | None = None, restart: bool = False, progress=None, should_stop=None,
+               extra_paths: list[Path] | tuple = ()) -> VerifyReport:
     """점검. progress(처리한 수, 전체 수, 파일 이름, 크기, 전체 크기)"""
-    session = connect()
+    session = connect(extra_paths)
     try:
         drive = _choose_drive(session, drive_name)
         recs = DriveRecords(drive)
@@ -298,24 +299,31 @@ def restorable(report: VerifyReport) -> list[Problem]:
     return [p for p in report.problems if p.sources]
 
 
-def run_restore(drive_name: str | None = None, paths: list[str] | None = None) -> RestoreResult:
+def run_restore(drive_name: str | None = None, paths: list[str] | None = None,
+                extra_paths: list[Path] | tuple = (), should_stop=None, progress=None) -> RestoreResult:
     """마지막 점검에서 손상·누락으로 나온 파일을 연결된 다른 드라이브의 정상본으로 되살린다.
 
     paths를 주면 그 파일들만. 화면·명령줄에서 박사님이 확인한 뒤에만 부른다.
     """
-    session = connect()
+    session = connect(extra_paths)
     result = RestoreResult()
     try:
         drive = _choose_drive(session, drive_name)
         recs = DriveRecords(drive)
         try:
             wanted = set(paths) if paths is not None else None
-            for rec in recs.records():
-                if rec.verify_status not in ("corrupt", "missing") or (wanted is not None and rec.path not in wanted):
-                    continue
+            todo = [r for r in recs.records() if r.verify_status in ("corrupt", "missing")
+                    and (wanted is None or r.path in wanted)]
+            if progress:
+                progress(0, len(todo), "", 0, sum(r.size or 0 for r in todo))
+            for n, rec in enumerate(todo, 1):
+                if should_stop and should_stop():
+                    break
                 why = _restore_one(session, drive, recs, rec, result)
                 if why:
                     result.failed.append((rec.path, why))
+                if progress:
+                    progress(n, len(todo), Path(rec.path).name, rec.size or 0, 0)
         finally:
             recs.close()
         if result.restored:
@@ -353,6 +361,10 @@ def _restore_one(session, drive: DriveInfo, recs: DriveRecords, rec: Record, res
         result.quarantined.append(str(_quarantine(drive.root, target).relative_to(drive.root).as_posix()))
     os.rename(staging, target)  # 3) 제자리에
     recs.mark(rec, "restored")
+    if rec.table == "files":  # 손상 때문에 썸네일을 못 만들었으면 다시 만들게
+        with recs.conn:
+            recs.conn.execute("UPDATE files SET thumb_status='pending', thumb_error=NULL "
+                              "WHERE rel_path=? AND thumb_status='failed'", (rec.key,))
     result.restored.append(rec.path)
     return None
 
@@ -394,9 +406,9 @@ def _write_log(root: Path, kind: str, text: str) -> Path:
     return path
 
 
-def last_report(drive_name: str | None = None) -> VerifyReport:
+def last_report(drive_name: str | None = None, extra_paths: list[Path] | tuple = ()) -> VerifyReport:
     """마지막(또는 진행 중인) 점검 결과를 파일을 다시 읽지 않고 기록에서 만든다."""
-    session = connect()
+    session = connect(extra_paths)
     try:
         drive = _choose_drive(session, drive_name)
         recs = DriveRecords(drive)

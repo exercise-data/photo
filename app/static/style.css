@@ -58,6 +58,10 @@ input.wide { width: min(420px, 100%); }
 a { color: var(--accent); }
 code { background: var(--panel-2); padding: 1px 5px; border-radius: 4px; font-size: 13px; }
 .muted { color: var(--muted); }
+.warn-text { color: var(--warn); }
+.ok-text { color: var(--ok); }
+.bk-drive + .bk-drive { border-top: 1px solid var(--line); margin-top: 14px; padding-top: 4px; }
+.bk-drive h3 small { font-weight: 400; color: var(--muted); margin-left: 6px; }
 .warn { color: var(--warn); }
 .ok { color: var(--ok); }
 .small { font-size: 12.5px; }
@@ -162,7 +166,8 @@ summary { cursor: pointer; color: var(--text); }
 .tbl { width: 100%; border-collapse: collapse; font-size: 13px; }
 .tbl th, .tbl td { text-align: left; padding: 5px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
 .tbl th { color: var(--muted); font-weight: 400; }
-.tbl td.num { text-align: right; }
+.tbl td.num, .tbl th.num { text-align: right; }
+.on-text { color: var(--ok); }
 ul.plain { margin: 6px 0; padding-left: 18px; }
 .bar { height: 8px; background: var(--panel-2); border: 1px solid var(--line); border-radius: 999px; overflow: hidden; }
 .bar > div { height: 100%; background: var(--accent); transition: width .4s; }

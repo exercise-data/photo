@@ -241,12 +241,13 @@ def _choose_backup(session: Session, name: str | None) -> DriveInfo:
 # ── 실행 ────────────────────────────────────────────────
 
 
-def run_backup(backup_name: str | None = None, dry_run: bool = False, progress=None, should_stop=None) -> BackupReport:
+def run_backup(backup_name: str | None = None, dry_run: bool = False, progress=None, should_stop=None,
+               extra_paths: list[Path] | tuple = ()) -> BackupReport:
     """미리보기(dry_run) 또는 백업 실행. 다시 실행하면 아직 백업 안 된 것만 복사한다(이어하기).
 
     progress(처리한 수, 전체 수, 파일 이름, 크기, 전체 크기)
     """
-    session = connect(write=not dry_run)
+    session = connect(extra_paths, write=not dry_run)
     try:
         backup = _choose_backup(session, backup_name)
         root = backup.root

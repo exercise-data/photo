@@ -79,13 +79,14 @@ PhotoArchive/
 │  ├─ api.py             # FastAPI 라우트 (타임라인·그림·동영상)
 │  ├─ api_manage.py      # 관리 화면 API (드라이브·폴더 선택·가져오기 작업·설정)
 │  ├─ api_classify.py    # 분류·되돌리기·내보내기 API
+│  ├─ api_backup.py      # 백업·점검·되살리기 API, 첫 화면 알림(마지막 백업·점검이 오래됨)
 │  ├─ classify.py        # 분류(개인·업무 + 하위 분류) 규칙·동기화·되돌리기 기록
 │  ├─ listing.py         # 타임라인 목록 조건(필터)·순서 (화면 목록과 '고른 범위' 풀이 공통)
 │  ├─ export.py          # 내보내기 (고른 사진을 지정 폴더로 복사)
 │  ├─ drive_writer.py    # 분류를 보관 드라이브에 뒤에서 기록 (외장하드를 기다리지 않게)
 │  ├─ tasks.py           # 뒤에서 도는 작업 하나 + 진행률·일시정지·취소
 │  ├─ settings.py        # 설정 (PC 데이터 폴더의 settings.json)
-│  └─ static/            # index.html, app.js(타임라인), screens.js(가져오기·드라이브·설정·도움말), classify.js(고르기·분류·내보내기), style.css
+│  └─ static/            # index.html, app.js(타임라인), screens.js(가져오기·드라이브·설정·도움말), classify.js(고르기·분류·내보내기), backup.js(백업·점검), style.css
 ├─ tools/                # exiftool.exe, ffmpeg.exe (git에 올리지 않음, 설치 안내만)
 ├─ tests/
 │  ├─ fixture_factory.py # 가짜 샘플 생성기 (테스트 때 개발 폴더 밖 임시 폴더에 생성, 기대 결과 포함)
@@ -111,7 +112,7 @@ PhotoArchive/
 ├─ _미확인날짜/                        # 촬영일시를 전혀 알 수 없는 파일(파일 수정일도 비정상)
 └─ .photoarchive/                     # 프로그램 전용 (숨김)
    ├─ drive.json                       # 드라이브 신분증 (drive_id, role=storage, label)
-   ├─ library.db                       # 이 드라이브의 파일 목록 (기준 데이터)
+   ├─ library.db                       # 이 드라이브의 파일 목록 (기준 데이터, 점검 결과 포함)
    ├─ catalog.db                       # 통합 목록 사본 (모든 드라이브)
    ├─ thumbs/ab/cd/<sha256>.webp       # 썸네일 캐시
    ├─ quarantine/                      # 점검에서 발견된 손상 파일 격리
@@ -122,6 +123,7 @@ PhotoArchive/
 ├─ 보관2_<drive_id 앞 8자>/...
 └─ .photoarchive/
    ├─ drive.json                       # role=backup
+   ├─ backup.db                        # 이 백업 드라이브에 복사해 둔 파일 기록 (기준 데이터, 통합 목록 backups 표에 사본)
    ├─ catalog.db                       # 통합 목록 사본
    └─ logs/
 
@@ -195,6 +197,8 @@ python -m app.scanner <원본폴더> [--report]          # 촬영일시 표 / �
 python -m app.drives register <경로> --label 보관1    # 드라이브 등록 (list / activate)
 python -m app.importer --src <원본폴더> [--dry-run]   # 가져오기 (--resume 이어하기)
 python -m app.thumbnails [--limit N]                 # 썸네일 만들기 (화면 실행 중에는 자동)
+python -m app.backup [--to 백업1] [--dry-run]        # 백업 (보관 → 백업 한 방향, 이어하기 자동)
+python -m app.verify --drive 보관1 [--restore [--yes]]  # 점검 (읽기 전용) / 되살리기 (--yes로 확인)
 python -m app.main [--no-browser] [--port 8765]      # 타임라인 화면 (Ctrl+C로 끄기)
 ```
 

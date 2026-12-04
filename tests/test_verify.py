@@ -160,3 +160,21 @@ def test_last_report_without_rehashing(archived):
     run_verify("보관1")
     r = last_report("보관1")
     assert [p.path for p in r.problems] == [bad]
+
+
+def test_restore_requeues_failed_thumbnail(archived, register):
+    """손상 때문에 썸네일을 못 만든 사진은 되살린 뒤 다시 만들도록 '대기'로 돌린다."""
+    import sqlite3
+
+    s1 = archived
+    register("백업1", role="backup")
+    run_backup()
+    bad = library(s1.root)[0]["rel_path"]
+    corrupt(s1.root / bad)
+    lib = sqlite3.connect(s1.root / ".photoarchive" / "library.db")
+    with lib:
+        lib.execute("UPDATE files SET thumb_status='failed', thumb_error='깨짐' WHERE rel_path=?", (bad,))
+    run_verify("보관1")
+    assert run_restore("보관1").restored == [bad]
+    assert lib.execute("SELECT thumb_status, thumb_error FROM files WHERE rel_path=?", (bad,)).fetchone() == ("pending", None)
+    lib.close()
