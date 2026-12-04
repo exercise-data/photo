@@ -132,11 +132,11 @@ function toastUndo(text) {
 
 // ── 대화 상자 ───────────────────────────────────────────
 
-function openModal(html, handlers = {}) {
+function openModal(html, handlers = {}, cls = "") {
   for (const k of Object.keys(MH)) delete MH[k];
   Object.assign(MH, handlers, { "modal-close": closeModal });
   const m = $("modal");
-  m.innerHTML = `<div class="modal-box">${html}</div>`;
+  m.innerHTML = `<div class="modal-box ${cls}">${html}</div>`;
   m.hidden = false;
   m.querySelector("[autofocus]")?.focus();
 }
@@ -251,7 +251,7 @@ function renderClassPanel(anchor) {
     <a href="#/classes" data-act="menu-close">하위 분류 관리(이름 바꾸기·지우기)…</a>`, {
     "cp-apply": cpApply,
     "cp-create": cpCreate,
-  }, "cp");
+  }, `cp c-${cat}`);
   const m = $("menu");
   for (const input of m.querySelectorAll("[data-tag]")) cpShow(input);
   m.onchange = (e) => {
@@ -361,13 +361,22 @@ function showMenu(anchor, html, handlers, cls = "") {
   m.className = "menu " + cls;  // 폭이 정해진 뒤에 위치를 계산하도록 먼저 붙인다
   m.innerHTML = html;
   m.hidden = false;
-  const r = anchor.getBoundingClientRect();
+  const ar = anchor.getBoundingClientRect();
+  const box = (anchor.closest("#selbar") || anchor).getBoundingClientRect();  // 아래 막대 단추면 막대 전체 위로
+  const r = { left: ar.left, top: box.top, bottom: box.bottom };
   const h = m.offsetHeight;
   // 단추 위쪽 → 안 되면 아래쪽 → 그래도 안 되면 화면 안에 들어오게 (창이 작을 때)
-  let top = r.top - h - 6;
-  if (top < 8) top = r.bottom + 6 + h <= innerHeight - 8 ? r.bottom + 6 : Math.max(8, innerHeight - h - 8);
+  // 위쪽에 둘 때는 아래 끝을 단추에 붙인다 → 내용이 늘어나도(미리보기 글 등) 위로 자라서 단추를 가리지 않음
   m.style.left = Math.max(8, Math.min(r.left, innerWidth - m.offsetWidth - 8)) + "px";
-  m.style.top = top + "px";
+  m.style.maxHeight = "";
+  if (r.top - h - 6 >= 8) {
+    m.style.top = "auto";
+    m.style.bottom = innerHeight - r.top + 6 + "px";
+    m.style.maxHeight = r.top - 14 + "px";
+  } else {
+    m.style.bottom = "auto";
+    m.style.top = (r.bottom + 6 + h <= innerHeight - 8 ? r.bottom + 6 : Math.max(8, innerHeight - h - 8)) + "px";
+  }
 }
 function hideMenu() { $("menu").hidden = true; }
 
@@ -385,7 +394,7 @@ function renderClassButton() {
 function classPopover(anchor) {
   const n = (id) => C.cats.find((c) => c.id === id)?.n ?? 0;
   const total = C.cats.reduce((a, c) => a + c.n, 0);
-  const radio = (v, label, cnt) => `<label class="pick"><input type="radio" name="fc" value="${v}" ${S.cat === v ? "checked" : ""}>
+  const radio = (v, label, cnt) => `<label class="pick${v ? " c-" + v : ""}"><input type="radio" name="fc" value="${v}" ${S.cat === v ? "checked" : ""}>
     ${label} <small>${fmtNum(cnt)}</small></label>`;
   const groups = ["personal", "work"].map((p) => {
     const list = C.tags.filter((t) => t.parent === p).map((t) => `<label class="pick sub">
@@ -414,14 +423,14 @@ function classEditor(d) {
   const box = el("div", "class-edit");
   const seg = el("div", "seg");
   for (const c of ["personal", "work"]) {
-    const b = el("button", d.category === c ? "on" : "", CAT_KO[c]);
+    const b = el("button", `c-${c}` + (d.category === c ? " on" : ""), CAT_KO[c]);
     b.onclick = () => lbApply(d, { action: "set_category", category: c });
     seg.append(b);
   }
   box.append(seg);
   const mine = new Set(d.tags.map((t) => t.id));
   const list = C.tags.filter((t) => t.parent === d.category);
-  const chips = el("div", "chips");
+  const chips = el("div", `chips c-${d.category}`);
   for (const t of list) {
     const b = el("button", "chip-btn" + (mine.has(t.id) ? " on" : ""), t.name);
     b.title = mine.has(t.id) ? "누르면 뺌" : "누르면 붙임";
@@ -480,7 +489,7 @@ function renderExport() {
     },
     "ex-check": () => { EX.dest = $("ex-dest").value.trim(); return exportCheck(); },
     "ex-start": startExport,
-  });
+  }, "export");
 }
 
 async function exportCheck() {
@@ -521,7 +530,7 @@ async function exportPoll(id) {
         box.querySelector(".pg-nums").innerHTML = html.match(/<div class="pg-nums">([\s\S]*?)<\/div>/)[1];
         box.querySelector(".pg-current").textContent = t.current || "";
       } else {
-        openModal(html, { "ex-cancel": () => post("/api/task/cancel") });
+        openModal(html, { "ex-cancel": () => post("/api/task/cancel") }, "export");
         $("modal").querySelector(".modal-box").dataset.ex = "run";
       }
       await sleep(TASK_MS);
@@ -625,7 +634,7 @@ function renderClasses() {
       : `<li><a data-act="cl-show" data-tag="${t.id}" title="타임라인에서 보기">${esc(t.name)}</a> <small>${fmtNum(t.n)}개</small>
           <span class="li-acts"><button class="small" data-act="cl-rename" data-tag="${t.id}">이름 바꾸기</button>
           <button class="small" data-act="cl-delete" data-tag="${t.id}">지우기</button></span></li>`).join("");
-    return `<div class="card"><h2><a data-act="cl-show" data-cat="${p}" title="타임라인에서 보기">${CAT_KO[p]}</a>
+    return `<div class="card c-${p}"><h2><a data-act="cl-show" data-cat="${p}" title="타임라인에서 보기">${CAT_KO[p]}</a>
         <small>${fmtNum(cat.n)}개</small></h2>
       <ul class="tag-list">${rows || `<li class="muted">하위 분류가 아직 없습니다.</li>`}</ul>
       <div class="row"><input id="cl-new-${p}" class="grow" maxlength="30" placeholder="새 하위 분류 이름 (30자 이하)">
