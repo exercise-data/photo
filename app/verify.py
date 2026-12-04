@@ -32,10 +32,10 @@ from pathlib import Path
 
 from app.backup import backup_db_path, open_backup_db
 from app.catalog import Session, connect
-from app.config import APP_DIR_NAME
+from app.config import APP_DIR_NAME, app_data_dir
 from app.db import ensure_columns, now_iso, open_library
 from app.drives import DriveInfo
-from app.importer import CopyError, copy_verified, sha256_file
+from app.importer import CopyError, copy_verified, drive_alive, sha256_file
 
 STATUS_KO = {"ok": "정상", "corrupt": "손상", "missing": "누락", "restored": "되살림"}
 _SKIP_DIRS = {APP_DIR_NAME, "$recycle.bin", "system volume information"}
@@ -133,7 +133,7 @@ class VerifyReport:
     drive_label: str
     drive_root: Path
     role: str
-    status: str  # done / interrupted
+    status: str  # done / interrupted / drive_missing
     total: int = 0
     ok: int = 0
     restored: int = 0
@@ -203,15 +203,29 @@ def run_verify(drive_name: str | None = None, restart: bool = False, progress=No
                         status = "interrupted"
                         break
                     path = drive.root / rec.path
-                    if not path.is_file():
-                        result = "missing"
-                    else:
-                        result = "ok" if sha256_file(path) == rec.sha256 else "corrupt"
+                    try:
+                        if not path.is_file():
+                            result = "missing"
+                        else:
+                            result = "ok" if sha256_file(path) == rec.sha256 else "corrupt"
+                    except OSError:
+                        result = "corrupt"  # 드라이브는 보이는데 이 파일만 읽을 수 없음 = 손상
+                    if not drive_alive(drive.root):
+                        status = "drive_missing"  # 드라이브가 빠졌으면 '누락'·'손상'으로 잘못 적지 않고 멈춤
+                        break
                     recs.mark(rec, result)
                     if progress:
                         progress(n, len(todo), Path(rec.path).name, rec.size or 0, total_bytes)
             except KeyboardInterrupt:
                 status = "interrupted"
+            except (OSError, sqlite3.Error):
+                if drive_alive(drive.root):
+                    raise
+                status = "drive_missing"
+            if status == "drive_missing":  # 드라이브의 기록을 더 읽을 수 없다. 다시 연결하면 이어서 점검
+                report = VerifyReport(drive.label, drive.root, drive.role, status, started_at=started)
+                report.log_path = _write_log(drive.root, "verify", format_report(report))
+                return report
             report = _build_report(session, drive, recs, started, status)
             if status == "done":
                 recs.set_meta("verify_started_at", None)
@@ -219,7 +233,10 @@ def run_verify(drive_name: str | None = None, restart: bool = False, progress=No
                 session.catalog.set_last_verified(drive.drive_id, now_iso(), _summary(report))
                 session.save_copies()
         finally:
-            recs.close()
+            try:
+                recs.close()
+            except sqlite3.Error:
+                pass
         report.log_path = _write_log(drive.root, "verify", format_report(report))
         return report
     finally:
@@ -319,7 +336,13 @@ def run_restore(drive_name: str | None = None, paths: list[str] | None = None,
             for n, rec in enumerate(todo, 1):
                 if should_stop and should_stop():
                     break
-                why = _restore_one(session, drive, recs, rec, result)
+                if not drive_alive(drive.root):
+                    result.failed.append(("(나머지)", f"{drive.label} 연결이 끊겨 멈췄습니다. 다시 연결한 뒤 점검부터 다시 하세요"))
+                    break
+                try:
+                    why = _restore_one(session, drive, recs, rec, result)
+                except (OSError, sqlite3.Error) as e:
+                    why = f"되살리기 실패: {e}"
                 if why:
                     result.failed.append((rec.path, why))
                 if progress:
@@ -374,7 +397,8 @@ def _restore_one(session, drive: DriveInfo, recs: DriveRecords, rec: Record, res
 
 def format_report(r: VerifyReport) -> str:
     role = "보관" if r.role == "storage" else "백업"
-    state = "완료" if r.status == "done" else "중단됨 — 다시 실행하면 이어서 점검합니다"
+    state = {"done": "완료", "drive_missing": "드라이브 연결이 끊겨 멈춤 — 다시 연결하고 실행하면 이어서 점검합니다"}.get(
+        r.status, "중단됨 — 다시 실행하면 이어서 점검합니다")
     lines = [f"점검: {r.drive_label} ({role}, {r.drive_root})  상태: {state}  (이번 점검 시작 {r.started_at[:19].replace('T', ' ')})",
              f"점검한 파일 {r.total}개: 정상 {r.ok} · 손상 {r.count('corrupt')} · 누락 {r.count('missing')}"
              + (f" · 되살림 {r.restored}" if r.restored else "")
@@ -396,6 +420,8 @@ def format_report(r: VerifyReport) -> str:
 
 def _write_log(root: Path, kind: str, text: str) -> Path:
     logs = root / APP_DIR_NAME / "logs"
+    if not drive_alive(root):
+        logs = app_data_dir() / "logs"  # 드라이브가 빠졌으면 PC 쪽에 남긴다
     logs.mkdir(parents=True, exist_ok=True)
     path = logs / f"{kind}_{datetime.now():%Y%m%d_%H%M%S}.log"
     n = 1

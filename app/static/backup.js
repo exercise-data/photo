@@ -221,9 +221,14 @@ function renderBkTask() {
       ${p.only_in_backup_count ? `<br><small class="muted">보관 드라이브에는 없고 백업에만 있는 파일 ${fmtNum(p.only_in_backup_count)}개 (지우지 않고 그대로 둠)</small>` : ""}
       ${p.error_count ? `<br><small class="warn-text">오류 ${fmtNum(p.error_count)}개: ${p.errors.slice(0, 5).map((e) => esc(e.path) + " — " + esc(e.why)).join("<br>")}</small>` : ""}</li>`).join("");
     const state = { done: "백업을 마쳤습니다", interrupted: "백업을 중간에 멈췄습니다 (다시 시작하면 이어서 합니다)",
-      stopped_no_space: "백업 드라이브 공간이 부족해 멈췄습니다" }[r.status] || r.status;
+      stopped_no_space: "백업 드라이브 공간이 부족해 멈췄습니다",
+      storage_missing: "보관 드라이브 연결이 끊겨 멈췄습니다 (다시 연결하고 백업을 시작하면 남은 것만 복사합니다)",
+      backup_missing: "백업 드라이브 연결이 끊겨 멈췄습니다 (다시 연결하고 백업을 시작하면 남은 것만 복사합니다)" }[r.status] || r.status;
     box.innerHTML = `<h2 class="${r.status === "done" ? "ok" : "warn"}">${esc(state)} → ${esc(r.backup_label)}</h2><ul class="plain">${parts}</ul>
       ${r.log_path ? `<p class="hint">기록 파일: <span class="path">${esc(r.log_path)}</span></p>` : ""}${close}`;
+  } else if (t.kind === "verify" && r.status === "drive_missing") {
+    box.innerHTML = `<h2 class="warn">${esc(r.drive_label)} 연결이 끊겨 점검을 멈췄습니다</h2>
+      <p>파일을 '누락'으로 잘못 적지 않도록 그 자리에서 멈췄습니다. 케이블·전원을 확인하고 다시 연결한 뒤 점검을 시작하면 이어서 합니다.</p>${close}`;
   } else if (t.kind === "verify") {
     box.innerHTML = `<h2 class="${r.problem_count ? "warn" : "ok"}">${esc(r.drive_label)} 점검 ${r.status === "done" ? "완료" : "중간에 멈춤"}</h2>
       <p>정상 ${fmtNum(r.ok)} · 손상 ${fmtNum(r.corrupt)} · 누락 ${fmtNum(r.missing)} · 미등록 ${fmtNum(r.unregistered_count)} — 아래 '점검 결과'를 보세요.</p>${close}`;

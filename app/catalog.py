@@ -406,9 +406,18 @@ class Session:
         active = self.catalog.active_drive_id()
         return self.catalog.drive_label(active) if active else None
 
-    def save_copies(self) -> None:
+    def save_copies(self) -> list[str]:
+        """연결된 드라이브마다 통합 목록 사본을 저장한다. 그사이 빠진 드라이브는 건너뛰고 그 이름을 돌려준다.
+
+        PC의 통합 목록이 기준이고 드라이브의 것은 사본이므로, 건너뛰어도 다음에 연결될 때 다시 맞춰진다.
+        """
+        skipped = []
         for d in self.drives:
-            self.catalog.save_copy(d.root)
+            try:
+                self.catalog.save_copy(d.root)
+            except (OSError, sqlite3.Error):
+                skipped.append(d.label)
+        return skipped
 
     def drive_rows(self) -> list[dict]:
         active = self.catalog.active_drive_id()

@@ -14,6 +14,11 @@
 진행 알림 progress(단계, 처리한 수, 전체 수, 파일 이름, 크기, 전체 크기):
     단계: analyze(파일 정보 읽기) / check(미리보기 중복 확인) / copy(복사)
     copy 단계는 시작할 때 한 번 progress("copy", 0, 전체 수, total_bytes=전체 크기)를 보낸다.
+
+드라이브 연결이 끊길 때 (외장하드·USB 허브는 갑자기 빠질 수 있다):
+- 파일 하나만 읽지 못하면 그 파일만 '오류'로 기록하고 계속한다.
+- 원본이나 보관 드라이브 자체가 사라졌으면 그 자리에서 멈추고(source_missing / storage_missing)
+  남은 파일은 '대기'로 둬서 다시 연결한 뒤 이어하기로 가져온다. 남은 파일을 '오류'로 바꾸지 않는다.
 """
 
 from __future__ import annotations
@@ -22,6 +27,7 @@ import argparse
 import hashlib
 import json
 import os
+import sqlite3
 import sys
 from collections import Counter
 from dataclasses import dataclass, field
@@ -68,10 +74,20 @@ class CopyError(Exception):
     pass
 
 
+def drive_alive(path: Path | str | None) -> bool:
+    """폴더(드라이브)가 아직 보이는지. 연결이 끊긴 드라이브는 is_dir()가 False이거나 OSError를 낸다."""
+    if path is None:
+        return False
+    try:
+        return Path(path).is_dir()
+    except OSError:
+        return False
+
+
 @dataclass
 class ImportReport:
     dry_run: bool
-    status: str  # preview / done / interrupted / stopped_no_space / source_missing
+    status: str  # preview / done / interrupted / stopped_no_space / source_missing / storage_missing
     storage_label: str | None
     storage_root: Path | None = None
     job_id: int | None = None
@@ -214,6 +230,8 @@ def plan_sources(sources: list[Path], tz_name: str, progress=None, shift_minutes
     for src in sources:
         step = (lambda done, total, _src=src: progress("analyze", done, total, _src.name)) if progress else None
         scan, analyzed = analyze_folder(src, tz_name, progress=step)
+        if not drive_alive(src):
+            raise ImportAbort(f"파일 정보를 읽는 동안 원본({src}) 연결이 끊겼습니다. 다시 연결한 뒤 처음부터 다시 하세요")
         notes["errors"] += [[str(p), why] for p, why in scan.errors]
         notes["orphan_sidecars"] += [str(p) for p in scan.orphan_sidecars]
         for a in analyzed:
@@ -236,6 +254,13 @@ def plan_sources(sources: list[Path], tz_name: str, progress=None, shift_minutes
             })
     items.sort(key=_sort_key)
     return items, notes
+
+
+def _size_or_zero(path: str | Path) -> int:
+    try:
+        return Path(path).stat().st_size
+    except OSError:
+        return 0
 
 
 def _check_sources(session: Session, sources: list[Path]) -> None:
@@ -265,7 +290,21 @@ def _preview(session: Session, items: list[dict], notes: dict, progress=None) ->
         report.warnings.append(_no_storage_message(session) + " (미리보기는 계속합니다)")
     fs = get_filesystem(root) if root else None
     reserved: set[str] = set()
-    by_size: dict[int, list[list]] = {}  # 이번 가져오기 안의 같은 크기 파일들 [경로, 해시 또는 None]
+    # 이번 가져오기 안의 같은 크기 파일들: {path, root, rel, sha(아직 안 읽었으면 None), counted(신규로 센 크기), unknown}
+    by_size: dict[int, list[dict]] = {}
+    unreadable: set[str] = set()
+
+    def hash_or_none(path: Path, source_root, rel: str) -> str | None:
+        """읽지 못하면 오류로 적고 None. 원본 드라이브 자체가 사라졌으면 미리보기를 멈춘다."""
+        try:
+            return sha256_file(path)
+        except OSError as e:
+            if not drive_alive(source_root):
+                raise ImportAbort(f"미리보기 중 원본({source_root}) 연결이 끊겼습니다. 다시 연결한 뒤 미리보기를 다시 하세요") from e
+            if str(path) not in unreadable:
+                unreadable.add(str(path))
+                report.errors.append((rel, f"읽을 수 없음: {e}"))
+            return None
 
     for n, it in enumerate(items, 1):
         src, size, plan = Path(it["source_path"]), it["size"], it["plan"]
@@ -273,19 +312,27 @@ def _preview(session: Session, items: list[dict], notes: dict, progress=None) ->
             progress("check", n, len(items), src.name, size)
         sha = None
         if session.catalog.has_size(size) or size in by_size:
-            sha = sha256_file(src)
+            sha = hash_or_none(src, it["source_root"], plan["rel"])
+            if sha is None:
+                continue
             dups = session.catalog.find_by_sha(sha)
             if dups:
                 report.duplicates[dups[0]["label"]] += 1
                 continue
             same = by_size.get(size, [])
-            for entry in same:
-                if entry[1] is None:
-                    entry[1] = sha256_file(Path(entry[0]))
-            if any(entry[1] == sha for entry in same):
+            for e in same:
+                if e["sha"] is None:
+                    e["sha"] = hash_or_none(Path(e["path"]), e["root"], e["rel"]) or "읽을 수 없음"
+                    if e["sha"] == "읽을 수 없음" and e["counted"]:  # 앞에서 신규로 셌던 파일 → 신규에서 뺀다
+                        report.new -= 1
+                        report.new_bytes -= e["counted"]
+                        report.unknown_date -= e["unknown"]
+                        e["counted"] = 0
+            if any(e["sha"] == sha for e in same):
                 report.duplicates["이번 가져오기 안"] += 1
                 continue
-        by_size.setdefault(size, []).append([str(src), sha])
+        entry = {"path": str(src), "root": it["source_root"], "rel": plan["rel"], "sha": sha, "counted": 0, "unknown": 0}
+        by_size.setdefault(size, []).append(entry)
 
         if fs and fs.upper() in ("FAT32", "FAT") and size > FAT32_MAX_FILE:
             report.errors.append((plan["rel"], "FAT32 보관 드라이브에는 4GB 넘는 파일을 저장할 수 없음"))
@@ -293,10 +340,11 @@ def _preview(session: Session, items: list[dict], notes: dict, progress=None) ->
         folder, base = target_parts(plan)
         sidecar_paths, sidecar_exts = _sidecar_plan(plan)
         main_rel, _ = choose_name(root, folder, base, Path(plan["name"]).suffix.lower(), sidecar_exts, reserved)
+        entry["counted"] = size + sum(_size_or_zero(p) for p in sidecar_paths)
+        entry["unknown"] = int(plan.get("taken_at") is None)
         report.new += 1
-        report.new_bytes += size + sum(Path(p).stat().st_size for p in sidecar_paths)
-        if plan.get("taken_at") is None:
-            report.unknown_date += 1
+        report.new_bytes += entry["counted"]
+        report.unknown_date += entry["unknown"]
         if len(report.samples) < 10:
             report.samples.append((plan["rel"], main_rel))
 
@@ -384,13 +432,26 @@ def _execute(session: Session, jobs, job_id: int, progress, should_stop) -> Impo
                 status = "interrupted"
                 break
             src = Path(it["source_path"])
-            if not src.is_file():
-                if not Path(it["source_root"]).is_dir():
-                    status = "source_missing"  # 원본 드라이브가 빠진 듯 → 멈추고 나중에 이어하기
+            try:
+                src_ok = src.is_file()
+            except OSError:
+                src_ok = False
+            if not src_ok:
+                missing = _missing_drive(root, it["source_root"])
+                if missing:
+                    status = missing  # 드라이브가 빠진 듯 → 멈추고 나중에 이어하기
                     break
                 update_item(jobs, it["id"], status="error", message="원본 파일을 찾을 수 없음")
                 continue
-            result = _import_one(session, storage, lib, jobs, it, fs, reserved)
+            try:
+                result = _import_one(session, storage, lib, jobs, it, fs, reserved)
+            except (OSError, sqlite3.Error) as e:
+                missing = _missing_drive(root, it["source_root"])
+                if missing:
+                    status = missing  # 이 파일은 '대기'/'복사 중'으로 남아 이어하기 때 다시 확인한다
+                    break
+                update_item(jobs, it["id"], status="error", message=f"읽기·쓰기 오류: {e}")
+                result = "error"
             if result == "no_space":
                 status = "stopped_no_space"
                 break
@@ -398,14 +459,29 @@ def _execute(session: Session, jobs, job_id: int, progress, should_stop) -> Impo
                 progress("copy", n, len(items), src.name, it["size"])
     except KeyboardInterrupt:
         status = "interrupted"
+    except BaseException:
+        status = "interrupted"  # 예상 못 한 오류: '완료'로 적지 않아야 이어하기가 된다
+        raise
     finally:
-        lib.close()
+        try:
+            lib.close()
+        except sqlite3.Error:
+            pass
         set_job_status(jobs, job_id, status)
         session.save_copies()
     report = _job_report(session, jobs, job_id, status)
     report.log_path = _write_log(root, report, jobs, job_id)
     set_job_status(jobs, job_id, status, log_path=str(report.log_path))
     return report
+
+
+def _missing_drive(storage_root: Path, source_root) -> str | None:
+    """보관 드라이브나 원본이 사라졌으면 그 상태 이름, 둘 다 보이면 None (파일 하나만의 문제)."""
+    if not drive_alive(storage_root):
+        return "storage_missing"
+    if not drive_alive(source_root):
+        return "source_missing"
+    return None
 
 
 def _import_one(session: Session, storage, lib, jobs, it, fs: str, reserved: set[str]) -> str:
@@ -432,7 +508,7 @@ def _import_one(session: Session, storage, lib, jobs, it, fs: str, reserved: set
     if fs in ("FAT32", "FAT") and size > FAT32_MAX_FILE:
         update_item(jobs, it["id"], status="error", message="FAT32 보관 드라이브에는 4GB 넘는 파일을 저장할 수 없음")
         return "error"
-    need = size + sum(Path(p).stat().st_size for p in sidecar_paths if Path(p).is_file())
+    need = size + sum(_size_or_zero(p) for p in sidecar_paths)
     if free_space(root) - need < SPACE_MARGIN_BYTES:
         return "no_space"
 
@@ -456,7 +532,7 @@ def _import_one(session: Session, storage, lib, jobs, it, fs: str, reserved: set
     update_item(jobs, it["id"], status="copying", drive_id=storage.drive_id, dest_rel=main_rel)
     try:
         sha = copy_verified(src, root / main_rel, root, it["mtime"], expected_sha=sha)
-    except (CopyError, OSError) as e:
+    except CopyError as e:
         update_item(jobs, it["id"], status="error", message=str(e))
         return "error"
     return _finish(session, storage, lib, jobs, it, plan, sha, main_rel, sidecar_paths, sc_rels)
@@ -577,6 +653,7 @@ STATUS_KO = {
     "interrupted": "중단됨 → 이어하기 (명령줄: --resume)",
     "stopped_no_space": "공간 부족으로 멈춤 → 새 보관 드라이브 등록·지정 후 이어하기 (명령줄: --resume)",
     "source_missing": "원본을 찾을 수 없어 멈춤 → 원본을 다시 연결하고 이어하기 (명령줄: --resume)",
+    "storage_missing": "보관 드라이브 연결이 끊겨 멈춤 → 다시 연결하고 이어하기 (명령줄: --resume)",
 }
 
 
@@ -611,6 +688,8 @@ def format_report(r: ImportReport) -> str:
 
 def _write_log(root: Path, report: ImportReport, jobs, job_id: int) -> Path:
     logs = root / APP_DIR_NAME / "logs"
+    if not drive_alive(root):
+        logs = app_data_dir() / "logs"  # 보관 드라이브가 빠졌으면 PC 쪽에 남긴다
     logs.mkdir(parents=True, exist_ok=True)
     path = logs / f"import_{datetime.now():%Y%m%d_%H%M%S}_job{job_id}.log"
     lines = [f"PhotoArchive 가져오기 로그  {now_iso()}", format_report(report), "", "파일별 결과"]

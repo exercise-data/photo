@@ -28,10 +28,10 @@ from datetime import datetime
 from pathlib import Path
 
 from app.catalog import BACKUP_DB_FILE, Session, connect
-from app.config import APP_DIR_NAME, SPACE_MARGIN_BYTES
+from app.config import APP_DIR_NAME, SPACE_MARGIN_BYTES, app_data_dir
 from app.db import _connect, bump_revision, library_path, now_iso, schema_version
 from app.drives import DriveInfo, free_space, get_filesystem
-from app.importer import FAT32_MAX_FILE, MAX_SUFFIX, CopyError, copy_verified, sha256_file
+from app.importer import FAT32_MAX_FILE, MAX_SUFFIX, CopyError, copy_verified, drive_alive, sha256_file
 
 BACKUP_DB = BACKUP_DB_FILE
 BACKUP_SCHEMA_VERSION = 1
@@ -151,7 +151,7 @@ class StoragePart:
 @dataclass
 class BackupReport:
     dry_run: bool
-    status: str  # preview / done / interrupted / stopped_no_space
+    status: str  # preview / done / interrupted / stopped_no_space / storage_missing / backup_missing
     backup_label: str
     backup_root: Path
     parts: list[StoragePart] = field(default_factory=list)
@@ -258,15 +258,19 @@ def run_backup(backup_name: str | None = None, dry_run: bool = False, progress=N
             if dry_run:
                 return report
             report.status = _copy_all(session, backup, bconn, report, progress, should_stop)
-            with bconn:
-                bconn.execute("INSERT OR REPLACE INTO meta VALUES ('last_backup_at', ?)", (now_iso(),))
-                bconn.execute("INSERT OR REPLACE INTO meta VALUES ('last_backup_status', ?)", (report.status,))
-                bump_revision(bconn)
-            session.catalog.sync_backups(backup.drive_id, bconn)
+            if report.status != "backup_missing":  # 백업 드라이브가 빠졌으면 기록할 곳이 없다 (복사한 것은 이미 기록됨)
+                with bconn:
+                    bconn.execute("INSERT OR REPLACE INTO meta VALUES ('last_backup_at', ?)", (now_iso(),))
+                    bconn.execute("INSERT OR REPLACE INTO meta VALUES ('last_backup_status', ?)", (report.status,))
+                    bump_revision(bconn)
+                session.catalog.sync_backups(backup.drive_id, bconn)
             session.save_copies()
         finally:
             if bconn is not None:
-                bconn.close()
+                try:
+                    bconn.close()
+                except sqlite3.Error:
+                    pass
         report.log_path = _write_log(root, report)
         return report
     finally:
@@ -285,7 +289,17 @@ def _copy_all(session, backup: DriveInfo, bconn, report: BackupReport, progress,
         for n, (part, it) in enumerate(work, 1):
             if should_stop and should_stop():
                 return "interrupted"
-            result = _copy_one(session, backup, bconn, part, it, fat32, taken)
+            missing = _missing_drive(session, backup, part)
+            if missing:
+                return missing  # 드라이브가 빠짐 → 다시 연결하고 백업을 다시 실행하면 남은 것만 복사
+            try:
+                result = _copy_one(session, backup, bconn, part, it, fat32, taken)
+            except (OSError, sqlite3.Error) as e:
+                missing = _missing_drive(session, backup, part)
+                if missing:
+                    return missing
+                part.errors.append((it["rel_path"], f"복사 실패: {e}"))
+                result = "error"
             if result == "no_space":
                 return "stopped_no_space"
             if progress:
@@ -293,6 +307,15 @@ def _copy_all(session, backup: DriveInfo, bconn, report: BackupReport, progress,
     except KeyboardInterrupt:
         return "interrupted"
     return "done"
+
+
+def _missing_drive(session, backup: DriveInfo, part: StoragePart) -> str | None:
+    if not drive_alive(backup.root):
+        return "backup_missing"
+    storage = session.connected(part.drive_id)
+    if storage is None or not drive_alive(storage.root):
+        return "storage_missing"
+    return None
 
 
 def _copy_one(session, backup: DriveInfo, bconn, part: StoragePart, it: dict, fat32: bool, taken: set[str]) -> str:
@@ -323,9 +346,6 @@ def _copy_one(session, backup: DriveInfo, bconn, part: StoragePart, it: dict, fa
             msg = "보관 드라이브의 파일 내용이 기록과 다릅니다 (손상 의심, 점검 필요) — 복사하지 않음"
         part.errors.append((it["rel_path"], msg))
         return "error"
-    except OSError as e:
-        part.errors.append((it["rel_path"], f"복사 실패: {e}"))
-        return "error"
     taken.add(backup_rel.casefold())
     _record_copy(bconn, part.drive_id, it, backup_rel)
     session.catalog.add_backup(backup.drive_id, part.drive_id, it, backup_rel)
@@ -349,6 +369,8 @@ STATUS_KO = {
     "done": "완료",
     "interrupted": "중단됨 — 다시 실행하면 남은 것만 복사합니다",
     "stopped_no_space": "백업 드라이브 공간 부족으로 멈춤 — 새 백업 드라이브를 등록해 이어서 백업할 수 있습니다",
+    "storage_missing": "보관 드라이브 연결이 끊겨 멈춤 — 다시 연결하고 백업을 다시 실행하면 남은 것만 복사합니다",
+    "backup_missing": "백업 드라이브 연결이 끊겨 멈춤 — 다시 연결하고 백업을 다시 실행하면 남은 것만 복사합니다",
 }
 
 
@@ -382,6 +404,8 @@ def format_report(r: BackupReport) -> str:
 
 def _write_log(root: Path, report: BackupReport) -> Path:
     logs = root / APP_DIR_NAME / "logs"
+    if not drive_alive(root):
+        logs = app_data_dir() / "logs"  # 백업 드라이브가 빠졌으면 PC 쪽에 남긴다
     logs.mkdir(parents=True, exist_ok=True)
     path = logs / f"backup_{datetime.now():%Y%m%d_%H%M%S}.log"
     n = 1
