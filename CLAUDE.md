@@ -198,6 +198,7 @@ python -m app.drives register <경로> --label 보관1    # 드라이브 등록 
 python -m app.importer --src <원본폴더> [--dry-run]   # 가져오기 (--resume 이어하기)
 python -m app.thumbnails [--limit N]                 # 썸네일 만들기 (화면 실행 중에는 자동)
 python -m app.backup [--to 백업1] [--dry-run]        # 백업 (보관 → 백업 한 방향, 이어하기 자동)
+python -m app.backup [--to 백업1] --targets 보관1,보관2  # 백업 대상 정하기 (all = 전체, 기본)
 python -m app.verify --drive 보관1 [--restore [--yes]]  # 점검 (읽기 전용) / 되살리기 (--yes로 확인)
 python -m app.main [--no-browser] [--port 8765]      # 타임라인 화면 (Ctrl+C로 끄기)
 ```

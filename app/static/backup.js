@@ -11,6 +11,7 @@ const BK = {
   task: null, looping: false, confirmCancel: false, dismissed: 0,
   report: null, reportDrive: null,   // 보고 있는 점검 결과
   picked: new Set(), confirmRestore: false,
+  tgEdit: null, tgAll: true, tgIds: new Set(),   // 백업 대상 바꾸는 중인 백업 드라이브와 그 초안
 };
 
 // ── 화면 뼈대 ────────────────────────────────────────────
@@ -34,9 +35,35 @@ function buildBackup() {
 
 // ── 백업 목록 ────────────────────────────────────────────
 
+function targetsLine(b, busy) {
+  const chosen = b.parts.filter((p) => p.target).map((p) => p.label);
+  const text = b.targets_all ? "모든 보관 드라이브 <span class=\"muted\">(나중에 등록하는 보관 드라이브 포함)</span>"
+    : esc(chosen.join(", ") || "없음");
+  if (BK.tgEdit !== b.drive_id) {
+    const dis = !b.connected || busy;
+    const why = !b.connected ? `${esc(b.label)}을(를) 연결하면 바꿀 수 있습니다` : busy ? "다른 작업이 진행 중입니다" : "";
+    return `<p>백업 대상: <b>${text}</b> <button class="small" data-act="bk-tg-edit" data-id="${esc(b.drive_id)}" ${dis ? "disabled" : ""}>바꾸기</button>
+      ${why ? `<span class="muted">${why}</span>` : ""}</p>`;
+  }
+  const boxes = b.parts.map((p) => `<label class="inline"><input type="checkbox" data-tg-id="${esc(p.drive_id)}"
+      ${BK.tgIds.has(p.drive_id) ? "checked" : ""} ${BK.tgAll ? "disabled" : ""}> ${esc(p.label)}</label>`).join(" ");
+  const none = !BK.tgAll && !BK.tgIds.size;
+  return `<div class="bk-targets"><p><b>${esc(b.label)}에 백업할 보관 드라이브</b></p>
+    <label class="block"><input type="radio" name="tg-mode" data-tg-mode="all" ${BK.tgAll ? "checked" : ""}> 모든 보관 드라이브
+      <span class="muted">— 나중에 등록하는 보관 드라이브도 자동으로 포함</span></label>
+    <label class="block"><input type="radio" name="tg-mode" data-tg-mode="pick" ${BK.tgAll ? "" : "checked"}> 고른 보관 드라이브만:</label>
+    <div class="indent">${boxes}</div>
+    <p class="hint">대상에서 뺀 보관 드라이브의 사진은 이 백업 드라이브에 새로 복사하지 않습니다. 이미 복사해 둔 사본은 지우지 않고 그대로 둡니다.</p>
+    <div class="actions"><button class="primary" data-act="bk-tg-save" data-id="${esc(b.drive_id)}" ${none ? "disabled" : ""}>저장</button>
+      <button data-act="bk-tg-cancel">취소</button>${none ? '<span class="muted">하나 이상 고르세요</span>' : ""}</div></div>`;
+}
+
 function backupCard(b) {
   const busy = isRunning(UI.status?.task);
-  const rows = b.parts.map((p) => `<tr><td>${esc(p.label)} ${p.connected ? "" : '<span class="muted">(연결 안 됨)</span>'}</td>
+  const rows = b.parts.map((p) => !p.target
+    ? `<tr class="muted"><td>${esc(p.label)}</td><td class="num">${fmtNum(p.files)}</td><td class="num">${fmtNum(p.backed_up)}</td>
+       <td class="num">—</td><td>백업 대상 아님</td></tr>`
+    : `<tr><td>${esc(p.label)} ${p.connected ? "" : '<span class="muted">(연결 안 됨)</span>'}</td>
       <td class="num">${fmtNum(p.files)}</td><td class="num">${fmtNum(p.backed_up)}</td>
       <td class="num">${p.pending ? `<b>${fmtNum(p.pending)}</b> <span class="muted">${size(p.pending_bytes)}</span>` : "0"}</td>
       <td>${p.pending && !p.connected ? `${esc(p.label)} 연결 시 백업 가능` : p.pending ? "" : "모두 백업됨"}</td></tr>`).join("");
@@ -49,6 +76,7 @@ function backupCard(b) {
   return `<div class="bk-drive">
     <h3>${esc(b.label)} <small>${b.connected ? `<span class="on-text">● 연결됨</span> · ${esc(b.path || "")}` : "○ 연결 안 됨"}</small></h3>
     <p class="muted">마지막 백업: ${b.last_backup_at ? esc(when(b.last_backup_at)) : "아직 없음"}${space ? " · " + space : ""}</p>
+    ${targetsLine(b, busy)}
     <table class="tbl"><tr><th>보관 드라이브</th><th class="num">사진·동영상</th><th class="num">백업됨</th><th class="num">남음</th><th></th></tr>${rows}</table>
     <div class="actions"><button class="primary" data-act="bk-start" data-id="${esc(b.drive_id)}" ${why ? "disabled" : ""}>
       백업 시작 (${fmtNum(b.pending)}개, ${size(b.pending_bytes)})</button><span class="muted">${why}</span></div>
@@ -215,7 +243,8 @@ function renderBkTask() {
   if (!t.result) { box.innerHTML = `<h2>${esc(name)}을(를) 멈췄습니다</h2><p>다시 시작하면 이어서 합니다.</p>${close}`; return; }
   const r = t.result;
   if (t.kind === "backup") {
-    const parts = r.parts.map((p) => `<li><b>${esc(p.label)}</b>: ${p.connected
+    const excluded = r.excluded?.length ? `<li class="muted">백업 대상 아님: ${esc(r.excluded.join(", "))}</li>` : "";
+    const parts = excluded + r.parts.map((p) => `<li><b>${esc(p.label)}</b>: ${p.connected
       ? `이번에 ${fmtNum(p.copied)}개 복사 (${size(p.copied_bytes)}) · 백업됨 ${fmtNum(p.backed_up + p.copied)} / ${fmtNum(p.files)}`
       : `연결 안 됨 — ${fmtNum(p.pending)}개는 ${esc(p.label)} 연결 시 백업 가능`}
       ${p.only_in_backup_count ? `<br><small class="muted">보관 드라이브에는 없고 백업에만 있는 파일 ${fmtNum(p.only_in_backup_count)}개 (지우지 않고 그대로 둠)</small>` : ""}
@@ -287,6 +316,20 @@ function initBackup() {
       BK.picked.clear();
       renderReport();
     },
+    "bk-tg-edit": (b) => {
+      const d = BK.overview.backups.find((x) => x.drive_id === b.dataset.id);
+      BK.tgEdit = d.drive_id;
+      BK.tgAll = d.targets_all;
+      BK.tgIds = new Set(d.parts.filter((p) => p.target).map((p) => p.drive_id));
+      renderBackupList();
+    },
+    "bk-tg-cancel": () => { BK.tgEdit = null; renderBackupList(); },
+    "bk-tg-save": async (b) => {
+      await post(`/api/backup/${encodeURIComponent(b.dataset.id)}/targets`, { all: BK.tgAll, storage_ids: [...BK.tgIds] });
+      BK.tgEdit = null;
+      toast("백업 대상을 저장했습니다");
+      await loadBackup();
+    },
     "bk-pause": () => post("/api/task/pause"),
     "bk-continue": () => post("/api/task/continue"),
     "bk-cancel": () => { BK.confirmCancel = true; renderBkTask(); },
@@ -296,6 +339,9 @@ function initBackup() {
   });
   // 되살릴 파일 고르기 (체크 상자는 data-act를 쓰지 않는다: bindActs가 click 기본 동작을 막으면 체크가 되돌아가므로)
   $("view-backup").addEventListener("change", (e) => {
+    const mode = e.target.closest("[data-tg-mode]"), tg = e.target.closest("[data-tg-id]");
+    if (mode) { BK.tgAll = mode.dataset.tgMode === "all"; renderBackupList(); return; }
+    if (tg) { if (tg.checked) BK.tgIds.add(tg.dataset.tgId); else BK.tgIds.delete(tg.dataset.tgId); renderBackupList(); return; }
     const b = e.target.closest("[data-pick]");
     if (!b) return;
     if (b.checked) BK.picked.add(b.dataset.pick); else BK.picked.delete(b.dataset.pick);

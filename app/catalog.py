@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import sqlite3
 from dataclasses import dataclass, field
@@ -108,6 +109,8 @@ CATALOG_ADDED_COLUMNS = {
               ("date_notes", "TEXT"), ("orientation", "INTEGER"),
               ("category", "TEXT NOT NULL DEFAULT 'personal'"), ("tags", "TEXT NOT NULL DEFAULT ''"),
               ("class_at", "TEXT NOT NULL DEFAULT ''")],
+    # 백업 대상 보관 드라이브 (JSON 목록, NULL = 전체). 기준은 백업 드라이브의 backup.db, 여기는 사본 (2026-12-05)
+    "backup_info": [("targets", "TEXT"), ("targets_at", "TEXT")],
 }
 DRIVE_FIELDS = ("drive_id", "role", "label", "seq", "created_at", "last_path", "last_seen_at")
 BACKUP_FIELDS = ("backup_id", "storage_id", "rel_path", "sha256", "file_size", "kind", "backup_rel", "backed_at")
@@ -242,10 +245,24 @@ class Catalog:
         """더 나중 시각일 때만 바꾼다."""
         if when:
             self.conn.execute(
-                "INSERT INTO backup_info VALUES (?, ?) ON CONFLICT(backup_id) DO UPDATE SET "
+                "INSERT INTO backup_info (backup_id, last_backup_at) VALUES (?, ?) ON CONFLICT(backup_id) DO UPDATE SET "
                 "last_backup_at=excluded.last_backup_at WHERE excluded.last_backup_at > COALESCE(last_backup_at, '')",
                 (backup_id, when),
             )
+
+    def _set_targets(self, backup_id: str, targets: str | None, at: str | None) -> None:
+        """백업 대상(JSON 또는 NULL=전체). 더 나중에 정한 것일 때만 바꾼다."""
+        if at:
+            self.conn.execute(
+                "INSERT INTO backup_info (backup_id, targets, targets_at) VALUES (?, ?, ?) ON CONFLICT(backup_id) DO UPDATE SET "
+                "targets=excluded.targets, targets_at=excluded.targets_at WHERE excluded.targets_at > COALESCE(targets_at, '')",
+                (backup_id, targets, at),
+            )
+
+    def backup_targets(self) -> dict[str, list[str] | None]:
+        """백업 드라이브별 백업 대상 보관 드라이브 id 목록 (None = 전체)."""
+        return {r[0]: (json.loads(r[1]) if r[1] else None)
+                for r in self.conn.execute("SELECT backup_id, targets FROM backup_info")}
 
     def sync_backups(self, backup_id: str, bconn: sqlite3.Connection) -> bool:
         """백업 드라이브의 backup.db를 기준으로 그 드라이브의 백업 기록을 다시 맞춘다. 바뀐 게 없으면 건너뜀."""
@@ -254,11 +271,12 @@ class Catalog:
         if row and row[0] == rev:
             return False
         rows = bconn.execute(f"SELECT {', '.join(BACKUP_FIELDS[1:])} FROM copies").fetchall()
-        last = bconn.execute("SELECT value FROM meta WHERE key='last_backup_at'").fetchone()
+        meta = {r[0]: r[1] for r in bconn.execute("SELECT key, value FROM meta")}
         with self.conn:
             self.conn.execute("BEGIN IMMEDIATE")
             self._replace_backup_rows(backup_id, [(backup_id, *tuple(r)) for r in rows])
-            self._set_last_backup(backup_id, last[0] if last else None)
+            self._set_last_backup(backup_id, meta.get("last_backup_at"))
+            self._set_targets(backup_id, meta.get("targets"), meta.get("targets_at"))
             self.conn.execute("INSERT OR REPLACE INTO drive_sync VALUES (?, ?, ?)", (backup_id, rev, now_iso()))
         return True
 
@@ -363,6 +381,9 @@ class Catalog:
                 if "backup_info" in their_tables:
                     for b in other.execute("SELECT backup_id, last_backup_at FROM backup_info"):
                         self._set_last_backup(b[0], b[1])
+                    if "targets_at" in {r[1] for r in other.execute("PRAGMA table_info(backup_info)")}:
+                        for b in other.execute("SELECT backup_id, targets, targets_at FROM backup_info"):
+                            self._set_targets(b[0], b[1], b[2])
                 if "verify_info" in their_tables:
                     for v in other.execute("SELECT drive_id, last_verified_at, summary FROM verify_info"):
                         self._set_last_verified(v[0], v[1], v[2])

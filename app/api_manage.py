@@ -35,6 +35,7 @@ from app.drives import (
     volume_info,
 )
 from app.importer import ImportAbort, discard_job, list_unfinished, plan_sources, resume_import, start_import
+from app.listing import UNBACKED_SQL
 from app.scanner import analyze_folder
 from app.survey import build_survey
 from app.tasks import TaskBusy, paths_from, report_dict, survey_dict
@@ -178,8 +179,14 @@ def add_manage_routes(app: FastAPI, state: AppState, runner: TaskRunner) -> None
             rows = [dict(r) for r in conn.execute("SELECT * FROM drives ORDER BY role DESC, seq, label")]
             counts = dict(conn.execute("SELECT drive_id, COUNT(*) FROM files GROUP BY drive_id").fetchall())
             active = conn.execute("SELECT value FROM meta WHERE key='active_drive_id'").fetchone()
+            # 마지막 백업·점검 (PRD F8.4). 보관 드라이브는 '백업 안 된 사진 수'가 더 쓸모 있어 그것을 보인다
+            last_backup = dict(conn.execute("SELECT backup_id, last_backup_at FROM backup_info").fetchall())
+            checks = {r[0]: (r[1], r[2]) for r in conn.execute("SELECT drive_id, last_verified_at, summary FROM verify_info")}
+            unbacked = dict(conn.execute(f"SELECT drive_id, COUNT(*) FROM files WHERE {UNBACKED_SQL} GROUP BY drive_id").fetchall())
+            copies = dict(conn.execute("SELECT backup_id, COUNT(*) FROM backups WHERE kind='main' GROUP BY backup_id").fetchall())
         finally:
             conn.close()
+        has_backup = any(r["role"] == "backup" for r in rows)
         out = []
         for r in rows:
             d = state.drives.get(r["drive_id"])
@@ -190,6 +197,11 @@ def add_manage_routes(app: FastAPI, state: AppState, runner: TaskRunner) -> None
                 "path": str(d.root) if d else r["last_path"], "last_seen_at": r["last_seen_at"],
                 "files": counts.get(r["drive_id"], 0), "active": active is not None and r["drive_id"] == active[0],
                 "filesystem": volume_info(d.root)[1] if d else None, **usage,
+                "last_verified_at": checks.get(r["drive_id"], (None, None))[0],
+                "verify_summary": checks.get(r["drive_id"], (None, None))[1],
+                "last_backup_at": last_backup.get(r["drive_id"]) if r["role"] == "backup" else None,
+                "backup_copies": copies.get(r["drive_id"], 0) if r["role"] == "backup" else None,
+                "unbacked": (unbacked.get(r["drive_id"], 0) if has_backup else None) if r["role"] == "storage" else None,
             })
         s = app_settings.load()
         return {"drives": out, "low_space_bytes": s.low_space_bytes}

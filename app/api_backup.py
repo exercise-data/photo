@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from datetime import datetime
 from pathlib import Path
@@ -16,7 +17,7 @@ from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
 
 from app import settings as app_settings
-from app.backup import BackupReport, backup_db_path, run_backup
+from app.backup import BackupAbort, BackupReport, backup_db_path, run_backup, set_targets
 from app.catalog import read_catalog
 from app.db import library_path
 from app.drives import free_space
@@ -32,6 +33,11 @@ LIST_LIMIT = 500  # 화면에 보내는 문제 목록 최대 개수 (전체는 �
 
 class BackupIn(BaseModel):
     backup_id: str
+
+
+class TargetsIn(BaseModel):
+    all: bool = True  # True = 모든 보관 드라이브 (나중에 등록하는 것 포함)
+    storage_ids: list[str] = []
 
 
 class VerifyIn(BaseModel):
@@ -51,7 +57,7 @@ def backup_dict(r: BackupReport) -> dict:
     return {
         "status": r.status, "backup_label": r.backup_label, "backup_root": str(r.backup_root),
         "copied": r.copied, "copied_bytes": sum(p.copied_bytes for p in r.parts), "free_bytes": r.free_bytes,
-        "log_path": str(r.log_path) if r.log_path else None,
+        "log_path": str(r.log_path) if r.log_path else None, "excluded": r.excluded,
         "parts": [{
             "label": p.label, "connected": p.connected, "folder": p.folder, "files": p.files, "backed_up": p.backed_up,
             "pending": p.pending_main, "pending_bytes": p.pending_bytes, "copied": p.copied, "copied_bytes": p.copied_bytes,
@@ -117,6 +123,15 @@ def reminders(conn: sqlite3.Connection, months: int, now: datetime | None = None
     return out
 
 
+def read_targets(conn: sqlite3.Connection) -> dict[str, list[str] | None]:
+    """통합 목록에 적힌 백업 드라이브별 백업 대상 (None = 전체)."""
+    try:
+        return {r[0]: (json.loads(r[1]) if r[1] else None)
+                for r in conn.execute("SELECT backup_id, targets FROM backup_info")}
+    except sqlite3.OperationalError:  # 백업 대상 칸이 생기기 전 목록
+        return {}
+
+
 # ── 라우트 ───────────────────────────────────────────────
 
 
@@ -162,6 +177,7 @@ def add_backup_routes(app: FastAPI, state: AppState, runner: TaskRunner) -> None
             totals = {r[0]: (r[1], r[2] or 0) for r in conn.execute(
                 "SELECT drive_id, COUNT(*), SUM(file_size) FROM files GROUP BY drive_id")}
             last = {r[0]: r[1] for r in conn.execute("SELECT backup_id, last_backup_at FROM backup_info")}
+            targets = read_targets(conn)
             backups = []
             for b in (d for d in drives if d["role"] == "backup"):
                 done = {r[0]: (r[1], r[2] or 0) for r in conn.execute(
@@ -169,19 +185,22 @@ def add_backup_routes(app: FastAPI, state: AppState, runner: TaskRunner) -> None
                     "AND b.storage_id=f.drive_id AND b.rel_path=f.rel_path AND b.sha256=f.sha256 GROUP BY f.drive_id",
                     (b["drive_id"],))}
                 info = state.drives.get(b["drive_id"])
+                chosen = targets.get(b["drive_id"])
                 parts = []
                 for s in (d for d in drives if d["role"] == "storage"):
                     n, size = totals.get(s["drive_id"], (0, 0))
                     dn, dsize = done.get(s["drive_id"], (0, 0))
                     parts.append({"drive_id": s["drive_id"], "label": s["label"], "connected": s["drive_id"] in state.drives,
+                                  "target": chosen is None or s["drive_id"] in chosen,
                                   "files": n, "backed_up": dn, "pending": n - dn, "pending_bytes": size - dsize})
+                todo = [p for p in parts if p["target"]]
                 backups.append({
                     "drive_id": b["drive_id"], "label": b["label"], "connected": info is not None,
                     "path": str(info.root) if info else b["last_path"], "free": free_space(info.root) if info else None,
-                    "last_backup_at": last.get(b["drive_id"]), "parts": parts,
-                    "pending": sum(p["pending"] for p in parts if p["connected"]),
-                    "pending_bytes": sum(p["pending_bytes"] for p in parts if p["connected"]),
-                    "waiting": sum(p["pending"] for p in parts if not p["connected"]),
+                    "last_backup_at": last.get(b["drive_id"]), "parts": parts, "targets_all": chosen is None,
+                    "pending": sum(p["pending"] for p in todo if p["connected"]),
+                    "pending_bytes": sum(p["pending_bytes"] for p in todo if p["connected"]),
+                    "waiting": sum(p["pending"] for p in todo if not p["connected"]),
                 })
         finally:
             conn.close()
@@ -198,6 +217,20 @@ def add_backup_routes(app: FastAPI, state: AppState, runner: TaskRunner) -> None
             return backup_dict(report)
 
         return start("backup", body.model_dump(), work, after_change)
+
+    @app.post("/api/backup/{backup_id}/targets")
+    def backup_targets(backup_id: str, body: TargetsIn):
+        """백업 대상 보관 드라이브 정하기 (PRD F9.1). 백업 드라이브가 연결되어 있어야 한다 (그 드라이브에 기록)."""
+        connected(backup_id, "backup")
+        if runner.running:
+            raise HTTPException(409, "다른 작업이 진행 중입니다. 끝난 뒤에 바꾸세요")
+        with state.lock:
+            try:
+                got = set_targets(backup_id, None if body.all else body.storage_ids, state.extra_paths)
+            except BackupAbort as e:
+                raise HTTPException(400, str(e)) from e
+        state.refresh()
+        return {"targets": got}
 
     @app.get("/api/verify/overview")
     def verify_overview():

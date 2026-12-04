@@ -555,7 +555,7 @@ function buildDrives() {
       <button data-act="rescan" title="꽂거나 뺀 드라이브를 지금 다시 찾습니다 (평소에는 몇 초마다 자동으로 확인)">다시 찾기</button></div>
     <p class="lead"><b>보관 드라이브</b>: 사진·동영상을 정리해 넣는 외장하드입니다. 여러 개를 순서대로 채우며,
       새 사진은 '현재 사용 중' 드라이브 하나에만 들어갑니다.<br>
-      <b>백업 드라이브</b>: 보관 드라이브의 사본을 두는 외장하드입니다 (백업 기능은 다음 단계에서 추가됩니다).<br>
+      <b>백업 드라이브</b>: 보관 드라이브의 사본을 두는 외장하드입니다. 백업·점검은 <a href="#/backup">백업·점검</a> 화면에서 합니다.<br>
       드라이브 문자(E:, F: …)가 바뀌어도 같은 드라이브로 알아봅니다.</p>
     <div id="dr-prompt"></div>
     <div id="dr-list" class="drive-list"></div>
@@ -609,12 +609,21 @@ function driveCard(d) {
     acts.push(`<button data-act="rename" data-id="${d.drive_id}" ${d.connected ? ""
       : 'disabled title="드라이브를 연결해야 이름을 바꿀 수 있습니다 (드라이브 안의 신분증도 함께 바꿉니다)"'}>이름 바꾸기</button>`);
   }
-  const meta = d.role === "storage" ? `보관된 파일 ${fmtNum(d.files)}개` : "백업 기능은 다음 단계에서 추가됩니다";
+  const meta = d.role === "storage" ? `보관된 파일 ${fmtNum(d.files)}개` : `백업해 둔 사진·동영상 ${fmtNum(d.backup_copies || 0)}개`;
+  const backupInfo = d.role === "backup"
+    ? `마지막 백업 ${d.last_backup_at ? esc(when(d.last_backup_at)) : "아직 없음"}`
+    : d.unbacked == null ? "백업 드라이브 없음"
+    : d.unbacked ? `<span class="warn-text">백업 안 된 사진·동영상 ${fmtNum(d.unbacked)}개</span>`
+    : d.files ? '<span class="ok-text">모두 백업됨</span>' : "";
+  const checkInfo = `마지막 점검 ${d.last_verified_at ? esc(when(d.last_verified_at)) : "아직 없음"}`
+    + (d.verify_summary ? ` <span class="small">(${esc(d.verify_summary)})</span>` : "");
+  const dates = `<div class="drive-dates">${[backupInfo, checkInfo].filter(Boolean).join(" · ")}
+    · <a href="#/backup">백업·점검</a></div>`;
   return `<div class="drive-card ${d.connected ? "on" : "off"}">
     <div class="dc-head"><span class="dot"></span>${name}<span class="tag">${ROLE_KO[d.role]}</span>
       ${d.active ? '<span class="tag active">현재 사용 중</span>' : ""}</div>
     <div class="dc-where">${where}</div>${usage}
-    <div class="dc-meta">${meta} · 등록 ${esc((d.created_at || "").slice(0, 10))}</div>
+    <div class="dc-meta">${meta} · 등록 ${esc((d.created_at || "").slice(0, 10))}</div>${dates}
     <div class="dc-actions">${acts.join(" ")}</div></div>`;
 }
 
@@ -864,6 +873,10 @@ function buildHelp() {
         보관 드라이브 이상 용량이 좋고, 평소에는 빼서 따로 보관합니다.</li>
       <li>가끔 백업 드라이브를 연결하고 <a href="#/backup">백업·점검</a> 화면에서 <b>백업 시작</b>을 누르면, 아직 백업되지 않은 사진만 복사합니다.
         백업 드라이브 안에는 <code>보관1_xxxxxxxx/연/연-월/…</code>처럼 보관 드라이브와 같은 구조로 들어갑니다.</li>
+      <li>백업 드라이브마다 <b>백업 대상</b>(어느 보관 드라이브를 백업할지)을 정할 수 있습니다. 기본은 모든 보관 드라이브이고,
+        [바꾸기]로 일부만 고를 수 있습니다. 대상에서 빼도 이미 복사해 둔 사본은 지우지 않습니다.</li>
+      <li>백업·점검·가져오기 도중 외장하드 연결이 끊기면 그 자리에서 안전하게 멈춥니다. 케이블·전원을 확인하고 다시 연결한 뒤
+        같은 작업을 다시 시작하면 남은 것부터 이어서 합니다.</li>
       <li><b>점검</b>은 파일을 다시 읽어 기록과 같은지 확인합니다(읽기만 함). 손상·누락이 있으면 정상본이 있는 드라이브를 연결하고
         목록에서 골라 <b>되살리기</b>를 누릅니다. 손상된 파일은 지우지 않고 <code>.photoarchive/quarantine</code>으로 옮겨 둡니다.</li>
       <li>마지막 백업·점검이 설정의 알림 주기(기본 6개월)를 넘으면 타임라인 위에 안내가 나옵니다.</li>

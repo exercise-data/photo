@@ -62,6 +62,11 @@ code { background: var(--panel-2); padding: 1px 5px; border-radius: 4px; font-si
 .ok-text { color: var(--ok); }
 .bk-drive + .bk-drive { border-top: 1px solid var(--line); margin-top: 14px; padding-top: 4px; }
 .bk-drive h3 small { font-weight: 400; color: var(--muted); margin-left: 6px; }
+.bk-targets { background: var(--accent-soft); border: 1px solid var(--accent-line); border-radius: 8px; padding: 4px 14px 2px; margin: 8px 0; }
+.bk-targets label.block { display: block; margin: 4px 0; }
+.bk-targets label.inline { margin-right: 14px; white-space: nowrap; }
+.bk-targets .indent { margin: 2px 0 6px 26px; }
+.drive-dates { margin: 4px 0 0; font-size: 13px; color: var(--muted); }
 .warn { color: var(--warn); }
 .ok { color: var(--ok); }
 .small { font-size: 12.5px; }

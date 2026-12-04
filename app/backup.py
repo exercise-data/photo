@@ -13,14 +13,19 @@
 구조: <백업 드라이브>/<보관 드라이브 이름>_<drive_id 앞 8자>/YYYY/YYYY-MM/... (보관 드라이브와 같은 상대경로)
 보관 드라이브 이름을 바꿔도 끝의 _<id 8자>로 예전 폴더를 찾아 계속 쓴다.
 
+백업 대상 (PRD F9.1): 백업 드라이브마다 어느 보관 드라이브를 백업할지 정한다. 기본은 '전체'(나중에 등록하는
+보관 드라이브도 포함). backup.db의 meta 'targets'(JSON 목록, 없으면 전체)가 기준이고 통합 목록 backup_info에 사본.
+
 명령줄:
     python -m app.backup [--to 백업1] --dry-run     미리보기 (아무것도 쓰지 않음)
     python -m app.backup [--to 백업1]               백업 실행 (끊기면 다시 실행하면 남은 것만)
+    python -m app.backup [--to 백업1] --targets 보관1,보관2   백업 대상 정하기 (--targets all 이면 전체)
 """
 
 from __future__ import annotations
 
 import argparse
+import json
 import sqlite3
 import sys
 from dataclasses import dataclass, field
@@ -123,9 +128,6 @@ def _free_backup_rel(root: Path, wanted: str, taken: set[str]) -> str:
     raise CopyError(f"같은 이름이 {MAX_SUFFIX}개를 넘습니다: {wanted}")
 
 
-# ── 계획 (무엇을 복사할지) ───────────────────────────────
-
-
 @dataclass
 class StoragePart:
     """백업 대상 보관 드라이브 하나에 대한 계획·결과."""
@@ -157,6 +159,7 @@ class BackupReport:
     parts: list[StoragePart] = field(default_factory=list)
     free_bytes: int = 0
     log_path: Path | None = None
+    excluded: list[str] = field(default_factory=list)  # 백업 대상이 아닌 보관 드라이브 이름
 
     @property
     def pending(self) -> int:
@@ -198,10 +201,77 @@ def _copies(bconn: sqlite3.Connection | None, storage_id: str) -> dict[str, sqli
     return {r["rel_path"]: r for r in bconn.execute("SELECT * FROM copies WHERE storage_id=?", (storage_id,))}
 
 
-def _plan(session: Session, backup: DriveInfo, bconn: sqlite3.Connection | None) -> list[StoragePart]:
+# ── 백업 대상 ───────────────────────────────────────────
+
+
+def read_targets(session: Session, backup: DriveInfo, bconn: sqlite3.Connection | None) -> list[str] | None:
+    """이 백업 드라이브의 백업 대상 보관 드라이브 id 목록 (None = 전체). backup.db가 기준, 못 읽으면 통합 목록 사본."""
+    if bconn is not None:
+        at = _meta(bconn, "targets_at")
+        if at is not None:
+            raw = _meta(bconn, "targets")
+            return json.loads(raw) if raw else None
+    return session.catalog.backup_targets().get(backup.drive_id)
+
+
+def set_targets(backup_name: str | None, storage_ids: list[str] | None, extra_paths: list[Path] | tuple = ()) -> list[str] | None:
+    """백업 대상을 정한다 (None = 전체). 백업 드라이브가 연결되어 있어야 한다. 정한 목록을 돌려준다."""
+    session = connect(extra_paths)
+    try:
+        backup = _choose_backup(session, backup_name)
+        if storage_ids is not None:
+            known = {d["drive_id"] for d in session.catalog.list_drives() if d["role"] == "storage"}
+            unknown = [s for s in storage_ids if s not in known]
+            if unknown:
+                raise BackupAbort(f"등록된 보관 드라이브가 아닙니다: {', '.join(unknown)}")
+            if not storage_ids:
+                raise BackupAbort("백업할 보관 드라이브를 하나 이상 고르세요")
+            storage_ids = sorted(set(storage_ids))
+        bconn = open_backup_db(backup.root, backup.drive_id)
+        try:
+            with bconn:
+                if storage_ids is None:
+                    bconn.execute("DELETE FROM meta WHERE key='targets'")
+                else:
+                    bconn.execute("INSERT OR REPLACE INTO meta VALUES ('targets', ?)", (json.dumps(storage_ids),))
+                # 마이크로초까지: 잇달아 바꿔도 나중 것이 통합 목록에서 이기도록
+                bconn.execute("INSERT OR REPLACE INTO meta VALUES ('targets_at', ?)",
+                              (datetime.now().isoformat(timespec="microseconds"),))
+                bump_revision(bconn)
+            session.catalog.sync_backups(backup.drive_id, bconn)
+        finally:
+            bconn.close()
+        session.save_copies()
+        return storage_ids
+    finally:
+        session.catalog.close()
+
+
+def _resolve_storage(session: Session, names: list[str]) -> list[str]:
+    """이름(또는 id 앞부분) → 보관 드라이브 id."""
+    rows = [d for d in session.catalog.list_drives() if d["role"] == "storage"]
+    out = []
+    for n in names:
+        hit = [d["drive_id"] for d in rows if d["label"] == n or d["drive_id"].startswith(n)]
+        if len(hit) != 1:
+            raise BackupAbort(f"보관 드라이브 '{n}'을(를) 찾을 수 없습니다")
+        out.append(hit[0])
+    return out
+
+
+# ── 계획 (무엇을 복사할지) ───────────────────────────────
+
+
+def _plan(session: Session, backup: DriveInfo, bconn: sqlite3.Connection | None,
+          excluded: list[str] | None = None) -> list[StoragePart]:
+    targets = read_targets(session, backup, bconn)
     parts = []
     for d in session.catalog.list_drives():
         if d["role"] != "storage":
+            continue
+        if targets is not None and d["drive_id"] not in targets:
+            if excluded is not None:
+                excluded.append(d["label"])
             continue
         storage = session.connected(d["drive_id"])
         part = StoragePart(d["drive_id"], d["label"], storage is not None, backup_folder(backup.root, d["drive_id"], d["label"]))
@@ -253,8 +323,9 @@ def run_backup(backup_name: str | None = None, dry_run: bool = False, progress=N
         root = backup.root
         bconn = open_backup_snapshot(root) if dry_run else open_backup_db(root, backup.drive_id)
         try:
+            excluded: list[str] = []
             report = BackupReport(dry_run, "preview" if dry_run else "done", backup.label, root,
-                                  _plan(session, backup, bconn), free_space(root))
+                                  _plan(session, backup, bconn, excluded), free_space(root), excluded=excluded)
             if dry_run:
                 return report
             report.status = _copy_all(session, backup, bconn, report, progress, should_stop)
@@ -393,6 +464,8 @@ def format_report(r: BackupReport) -> str:
             lines += [f"      {x}" for x in p.only_in_backup[:10]]
         for rel, why in p.errors[:20]:
             lines.append(f"  · 오류 {rel}: {why}")
+    if r.excluded:
+        lines.append(f"- 백업 대상 아님 (이 백업 드라이브에는 복사하지 않음): {', '.join(r.excluded)}")
     if r.dry_run:
         lines.append(f"백업 드라이브 남은 공간 {_gb(r.free_bytes)}, 필요 {_gb(r.pending_bytes)}")
         if r.pending_bytes + SPACE_MARGIN_BYTES > r.free_bytes:
@@ -433,7 +506,26 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m app.backup", description="보관 드라이브를 백업 드라이브로 복사합니다 (한 방향).")
     parser.add_argument("--to", help="백업 드라이브 이름 (하나만 연결되어 있으면 생략)")
     parser.add_argument("--dry-run", action="store_true", help="미리보기만 (아무것도 쓰지 않음)")
+    parser.add_argument("--targets", help="백업 대상 정하기: 보관 드라이브 이름을 쉼표로 (all = 전체). 백업은 하지 않음")
     args = parser.parse_args(argv)
+
+    if args.targets is not None:
+        try:
+            names = [n.strip() for n in args.targets.split(",") if n.strip()]
+            if names == ["all"]:
+                ids = None
+            else:
+                session = connect(write=False)
+                try:
+                    ids = _resolve_storage(session, names)
+                finally:
+                    session.catalog.close()
+            got = set_targets(args.to, ids)
+        except BackupAbort as e:
+            print(str(e), file=sys.stderr)
+            return 2
+        print("백업 대상: " + ("전체 (나중에 등록하는 보관 드라이브 포함)" if got is None else ", ".join(names)))
+        return 0
 
     def progress(done: int, total: int, name: str = "", size: int = 0, total_bytes: int = 0) -> None:
         print(f"\r복사 중… {done}/{total} {name[:40]:<40}", end="", file=sys.stderr, flush=True)
