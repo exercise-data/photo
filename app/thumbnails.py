@@ -27,7 +27,7 @@ from pathlib import Path
 
 import exiftool
 import pillow_heif
-from PIL import Image, ImageOps
+from PIL import Image, ImageFile, ImageOps
 
 from app.config import APP_DIR_NAME, THUMB_LONG_SIDE, THUMB_QUALITY, app_data_dir, find_tool
 from app.db import bump_revision, open_library
@@ -117,6 +117,11 @@ def video_frame(src: Path, long_side: int = THUMB_LONG_SIDE) -> Image.Image:
             return Image.open(BytesIO(result.stdout))
         last_err = result.stderr.decode("utf-8", "replace").strip().splitlines()[-1:] or [""]
         last_err = last_err[0]
+    info = probe_video(src)
+    if not info.get("width"):
+        if info.get("duration_sec"):
+            raise ThumbnailError("소리만 있는 파일(녹음 등) — 보여 줄 장면이 없음")
+        raise ThumbnailError(f"동영상 파일이 손상되었거나 끝까지 저장되지 않음 {last_err}".strip())
     raise ThumbnailError(f"동영상에서 장면을 꺼낼 수 없음 {last_err}".strip())
 
 
@@ -158,18 +163,25 @@ class ThumbnailMaker:
         if self._et is not None:
             self._et.terminate()
 
-    def _raw_preview(self, src: Path) -> bytes:
+    def _embedded(self, src: Path, tags=RAW_PREVIEW_TAGS) -> bytes | None:
+        """파일 안에 들어 있는 미리보기 그림(ExifTool). 없으면 None."""
         if self._et is None:
             path = find_tool("exiftool")
             if path is None:
                 raise ThumbnailError("ExifTool을 찾을 수 없습니다")
             self._et = exiftool.ExifTool(executable=str(path), common_args=["-charset", "filename=utf8"], encoding="utf-8")
             self._et.run()
-        for tag in RAW_PREVIEW_TAGS:
+        for tag in tags:
             data = self._et.execute("-b", f"-{tag}", str(src), raw_bytes=True)
             if data and len(data) > 100:
                 return data
-        raise ThumbnailError("RAW 파일 안에 미리보기 그림이 없음")
+        return None
+
+    def _raw_preview(self, src: Path) -> bytes:
+        data = self._embedded(src)
+        if data is None:
+            raise ThumbnailError("RAW 파일 안에 미리보기 그림이 없음")
+        return data
 
     def load(self, src: Path, media_type: str, orientation: int | None = None, long_side: int = THUMB_LONG_SIDE) -> Image.Image:
         if media_type == "video":
@@ -179,10 +191,26 @@ class ThumbnailMaker:
             if img.getexif().get(0x0112):  # 미리보기에 자체 회전 정보가 있으면 그것을
                 return ImageOps.exif_transpose(img)
             return apply_orientation(img, orientation)  # 없으면 RAW의 회전 정보를
-        img = Image.open(src)
-        if img.format == "JPEG":
-            img.draft("RGB", (long_side * 2, long_side * 2))  # 큰 JPEG을 작게 풀어서 빠르게
-        return ImageOps.exif_transpose(img)
+        try:
+            img = Image.open(src)
+            if img.format == "JPEG":
+                img.draft("RGB", (long_side * 2, long_side * 2))  # 큰 JPEG을 작게 풀어서 빠르게
+            img.load()  # 본 그림이 깨졌는지 여기서 확인
+            return ImageOps.exif_transpose(img)
+        except Exception as e:
+            # 본 그림이 깨진 사진: 파일 안에 카메라가 넣어 둔 작은 미리보기가 있으면 그것을 쓴다 (원본은 그대로)
+            data = self._embedded(src, ("PreviewImage", "ThumbnailImage"))
+            if data is None:
+                raise ThumbnailError(f"그림을 읽을 수 없음: {e}") from e
+            preview = Image.open(BytesIO(data))
+            ImageFile.LOAD_TRUNCATED_IMAGES = True  # 미리보기 끝이 조금 잘렸어도 보이는 만큼 (보기용 썸네일만)
+            try:
+                preview.load()
+            except Exception as e2:
+                raise ThumbnailError(f"그림을 읽을 수 없음: {e}") from e2
+            finally:
+                ImageFile.LOAD_TRUNCATED_IMAGES = False
+            return apply_orientation(preview, orientation)
 
     def make(
         self, src: Path, media_type: str, dest: Path, orientation: int | None = None, long_side: int = THUMB_LONG_SIDE
@@ -246,6 +274,11 @@ def _make_one(maker: ThumbnailMaker, drive: DriveInfo, lib: sqlite3.Connection, 
     src = drive.root / row["rel_path"]
     dest = drive_thumb_path(drive.root, row["sha256"])
     try:
+        if not src.is_file():
+            # 목록을 읽은 뒤 날짜이동으로 자리가 바뀌었을 수 있음 → 지금 기록된 자리로 다시
+            now = lib.execute("SELECT rel_path FROM files WHERE id=?", (row["id"],)).fetchone()
+            if now is not None and now[0] != row["rel_path"]:
+                src = drive.root / now[0]
         if not src.is_file():
             raise ThumbnailError("보관된 파일을 찾을 수 없음")
         if not dest.is_file():

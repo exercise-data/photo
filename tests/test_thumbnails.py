@@ -216,3 +216,54 @@ def test_cli(imported, capsys):
     assert thumbnails.main([]) == 0
     out = capsys.readouterr().out
     assert f"새로 만듦 {NEW_COUNT}개" in out and "실패 0개" in out
+
+
+def test_broken_photo_uses_embedded_preview(tmp_path):
+    """본 그림이 깨진 사진: 파일 안의 작은 미리보기(EXIF 썸네일)로 썸네일을 만든다. 원본은 그대로."""
+    preview = tmp_path / "preview.jpg"
+    Image.new("RGB", (160, 120), (0, 0, 220)).save(preview)
+    photo = tmp_path / "photo.jpg"
+    Image.new("RGB", (800, 600), (220, 0, 0)).save(photo)
+    subprocess.run([str(find_tool("exiftool")), "-q", "-overwrite_original", f"-ThumbnailImage<={preview}", str(photo)], check=True)
+    data = photo.read_bytes()
+    pos = 2
+    while data[pos + 1] != 0xE1:  # 앞쪽 구역(APP0 등)을 건너뛰어 EXIF(APP1) 구역 끝까지
+        pos += 2 + int.from_bytes(data[pos + 2:pos + 4], "big")
+    app1_end = pos + 2 + int.from_bytes(data[pos + 2:pos + 4], "big")
+    photo.write_bytes(data[:app1_end] + bytes(range(256)) * 40)  # EXIF 뒤 본 그림이 망가진 파일
+    before = photo.read_bytes()
+
+    with ThumbnailMaker() as maker:
+        assert maker.make(photo, "photo", tmp_path / "t.webp") == (160, 120)
+    with Image.open(tmp_path / "t.webp") as im:
+        assert is_blue(im.convert("RGB").getpixel((80, 60)))
+    assert photo.read_bytes() == before
+
+
+def test_audio_only_file_explains_why(tmp_path):
+    """동영상 확장자지만 소리만 있는 파일(옛 폰 녹음 .3gp 등)은 이유를 알기 쉽게 남긴다."""
+    src = tmp_path / "voice.mp4"
+    subprocess.run([str(find_tool("ffmpeg")), "-v", "error", "-f", "lavfi", "-i", "sine=frequency=440:duration=2",
+                    "-c:a", "aac", str(src)], check=True)
+    with ThumbnailMaker() as maker, pytest.raises(thumbnails.ThumbnailError, match="소리만"):
+        maker.make(src, "video", tmp_path / "t.webp")
+
+
+def test_file_moved_after_list_was_read(imported):
+    """썸네일 목록을 읽은 뒤 날짜이동으로 자리가 바뀌어도 실패로 남기지 않는다."""
+    lib = open_library(imported.root, imported.drive_id)
+    try:
+        row = lib.execute("SELECT id, sha256, rel_path, media_type, orientation, width, height, duration_sec FROM files "
+                          "WHERE media_type='photo' AND thumb_status='pending' LIMIT 1").fetchone()
+        new_rel = "2004/2004-02/2004-02-01_000000" + Path(row["rel_path"]).suffix
+        (imported.root / new_rel).parent.mkdir(parents=True, exist_ok=True)
+        (imported.root / row["rel_path"]).rename(imported.root / new_rel)  # 그 사이 날짜이동이 옮김
+        with lib:
+            lib.execute("UPDATE files SET rel_path=? WHERE id=?", (new_rel, row["id"]))
+        report = thumbnails.ThumbReport(imported.label)
+        with ThumbnailMaker() as maker:
+            thumbnails._make_one(maker, imported, lib, row, report)  # 옛 자리가 적힌 목록으로
+        assert report.failed == [] and report.made == 1
+        assert lib.execute("SELECT thumb_status FROM files WHERE id=?", (row["id"],)).fetchone()[0] == "done"
+    finally:
+        lib.close()
