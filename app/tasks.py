@@ -47,7 +47,7 @@ class Task:
     kind: str  # survey / preview / import / resume / export / backup / verify / restore
     params: dict
     status: str = "running"  # running / paused / done / error / cancelled
-    phase: str | None = None  # analyze / check / copy
+    phase: str | None = None  # analyze / check / recheck / copy / backup / verify / restore
     done: int = 0
     total: int = 0
     current: str = ""
@@ -61,6 +61,7 @@ class Task:
     result: dict | None = None
     finishing: bool = False  # 작업 본체는 끝나고 목록 정리(통합 목록 다시 맞추기 등) 중
     plan: tuple | None = field(default=None, repr=False)  # 미리보기 계획 (가져오기에서 다시 씀, 화면에 보내지 않음)
+    drives_at_end: set[str] | None = field(default=None, repr=False)  # 끝났을 때 연결돼 있던 드라이브 (다시 연결 알림용)
 
     def eta_seconds(self) -> float | None:
         """남은 시간 추정: 지금까지 처리한 용량(없으면 개수)의 속도로 나머지를 처리한다고 보고 계산."""
@@ -92,6 +93,7 @@ class TaskRunner:
         self._cancel = threading.Event()
         self._lock = threading.Lock()
         self.thread: threading.Thread | None = None
+        self.on_finish: Callable[[Task], None] | None = None  # 작업이 끝날 때마다 (화면 서버가 드라이브 상태를 적어 둠)
 
     @property
     def running(self) -> bool:
@@ -164,6 +166,11 @@ class TaskRunner:
             if after:
                 try:
                     after(task, status)
+                except Exception:
+                    traceback.print_exc()
+            if self.on_finish:
+                try:
+                    self.on_finish(task)
                 except Exception:
                     traceback.print_exc()
             task.finished_at = time.time()

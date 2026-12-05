@@ -9,7 +9,7 @@ const KIND_KO = { survey: "기종 조사", preview: "미리보기", import: "가
   backup: "백업", verify: "점검", restore: "되살리기" };
 // 가져오기 화면이 보여 줄 작업 (내보내기는 classify.js, 백업·점검·되살리기는 backup.js가)
 const importTask = (t) => (t && !["export", "backup", "verify", "restore"].includes(t.kind) ? t : null);
-const PHASE_KO = { analyze: "파일 정보 읽는 중", check: "중복 확인 중", copy: "복사 중",
+const PHASE_KO = { analyze: "파일 정보 읽는 중", check: "중복 확인 중", recheck: "직전 복사본 다시 확인 중", copy: "복사 중",
   backup: "백업 복사 중", verify: "파일 다시 읽는 중", restore: "되살리는 중" };
 const ROLE_KO = { storage: "보관", backup: "백업" };
 const TOOL_INFO = {
@@ -117,8 +117,22 @@ function renderBanners() {
         <button class="small" data-act="snooze" data-key="${esc(key)}">나중에</button></div>`);
     }
   }
+  // 빠졌던 드라이브가 다시 연결됨 (자동으로 이어하지 않고 알리기만). 가져오기는 아래 '끝나지 않은 작업' 막대에 합친다
+  const rc = st.reconnect && !UI.snoozed.has(`reconnect:${st.reconnect.task_id}`) ? st.reconnect : null;
+  const rcImport = rc && (rc.kind === "import" || rc.kind === "resume");
+  if (rc && !rcImport) {
+    out.push(`<div class="banner ok">${esc(rc.text)} <a class="btn small primary" href="#/backup">백업·점검 화면으로</a>
+      <button class="small" data-act="snooze" data-key="reconnect:${rc.task_id}">닫기</button></div>`);
+  }
   for (const j of UI.unfinished) {
     const name = j.source_label || j.source_roots.join(", ");
+    if (rcImport && rc.job_id === j.id && UI.confirmDiscard !== j.id) {
+      out.push(`<div class="banner ok"><b>${esc(rc.labels.join(", "))}이(가) 다시 연결되었습니다.</b> 멈췄던 가져오기
+        <b>${esc(name)}</b>를 남은 ${fmtNum(j.remaining)}개부터 이어서 할 수 있습니다.
+        <button class="small primary" data-act="resume" data-job="${j.id}">이어하기</button>
+        <button class="small" data-act="discard" data-job="${j.id}">버리기</button></div>`);
+      continue;
+    }
     const buttons = UI.confirmDiscard === j.id
       ? `<span class="confirm">버리면 이 작업을 다시 묻지 않습니다. 이미 복사된 ${fmtNum(j.copied)}개는 그대로 보관됩니다.</span>
          <button class="small danger" data-act="discard-yes" data-job="${j.id}">버리기</button>
@@ -146,6 +160,11 @@ function jobText(t) {  // 위쪽 막대 오른쪽에 보이는 작업 진행 (�
 
 function onStatus(st) {
   UI.status = st;
+  const rc = st.reconnect;
+  if (rc && UI.reconnectSeen !== rc.task_id && (rc.kind === "import" || rc.kind === "resume")) {
+    UI.reconnectSeen = rc.task_id;  // 가져오기 알림은 '끝나지 않은 작업' 막대에 합치므로 그 목록을 새로 받음
+    loadUnfinished().catch(() => {});
+  }
   $("job").classList.toggle("link", isRunning(st.task));
   renderBanners();
   renderTarget();
@@ -876,7 +895,9 @@ function buildHelp() {
       <li>백업 드라이브마다 <b>백업 대상</b>(어느 보관 드라이브를 백업할지)을 정할 수 있습니다. 기본은 모든 보관 드라이브이고,
         [바꾸기]로 일부만 고를 수 있습니다. 대상에서 빼도 이미 복사해 둔 사본은 지우지 않습니다.</li>
       <li>백업·점검·가져오기 도중 외장하드 연결이 끊기면 그 자리에서 안전하게 멈춥니다. 케이블·전원을 확인하고 다시 연결한 뒤
-        같은 작업을 다시 시작하면 남은 것부터 이어서 합니다.</li>
+        같은 작업을 다시 시작하면 남은 것부터 이어서 합니다. 빠졌던 드라이브가 다시 연결되면 위쪽에 알림이 뜹니다
+        (저절로 이어하지는 않습니다). 이어할 때는 끊기기 직전에 복사한 파일 몇 개를 먼저 다시 읽어 확인하고,
+        끊기는 순간 내용을 잃은 파일이 있으면 원본에서 다시 복사합니다(손상본은 지우지 않고 격리).</li>
       <li>작업이 도는 동안에는 PC가 절전 모드로 들어가지 않습니다(화면은 꺼질 수 있음). 다만 노트북 덮개를 닫으면 절전되니
         긴 작업 중에는 덮개를 열어 두세요. 외장하드가 자주 끊기면 Windows 전원 옵션의 '하드 디스크 끄기'와
         'USB 선택적 절전 모드'를 끄거나 전원 어댑터가 있는 USB 허브를 쓰면 좋아집니다.</li>

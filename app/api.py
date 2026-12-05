@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import sqlite3
@@ -33,7 +34,8 @@ from app.classify import UndoStack, live_tags, split_tags
 from app.drive_writer import DriveWriter
 from app.drives import DriveInfo, find_drives, unresponsive_roots
 from app.listing import ListFilter, page
-from app.tasks import TaskRunner
+from app.db import get_job, open_jobs
+from app.tasks import Task, TaskRunner
 from app.thumbnails import ThumbnailError, ThumbnailMaker, drive_thumb_path, generate_for_drive, pc_thumb_path
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -213,6 +215,50 @@ def _check_sha(sha: str) -> str:
     return sha
 
 
+# ── 다시 연결 알림 ──────────────────────────────────────
+
+# 드라이브가 빠져 멈춘 작업의 결과 상태 (가져오기·백업·점검)
+DRIVE_LOST = ("storage_missing", "source_missing", "backup_missing", "drive_missing")
+RESUME_KO = {
+    "import": "멈췄던 가져오기를 [이어하기]로 남은 것부터 이어서 할 수 있습니다",
+    "resume": "멈췄던 가져오기를 [이어하기]로 남은 것부터 이어서 할 수 있습니다",
+    "backup": "백업을 다시 시작하면 남은 것만 복사합니다",
+    "verify": "점검을 다시 시작하면 멈춘 곳부터 이어서 합니다",
+}
+
+
+def _source_roots(job_id) -> list[str]:
+    if not job_id:
+        return []
+    jobs = open_jobs(app_data_dir())
+    try:
+        job = get_job(jobs, job_id)
+        return json.loads(job["source_roots"]) if job else []
+    finally:
+        jobs.close()
+
+
+def reconnect_hint(task: Task | None, running: bool, drives: dict[str, DriveInfo]) -> dict | None:
+    """드라이브가 빠져 멈춘 작업이 있고, 그 뒤에 빠졌던 드라이브(또는 원본 폴더)가 다시 보이면 알림.
+
+    자동으로 이어하지는 않는다 (연결이 불안정할 때 저절로 이어지면 오히려 위험). 다음 작업을 시작하면 사라진다.
+    """
+    if task is None or running or task.drives_at_end is None or not isinstance(task.result, dict):
+        return None
+    status = task.result.get("status")
+    if status not in DRIVE_LOST or task.kind not in RESUME_KO:
+        return None
+    back = [d.label for i, d in drives.items() if i not in task.drives_at_end]
+    if status == "source_missing":
+        roots = _source_roots(task.result.get("job_id"))
+        if roots and all(Path(r).is_dir() for r in roots):
+            back.append("원본 폴더")
+    if not back:
+        return None
+    return {"task_id": task.id, "kind": task.kind, "job_id": task.result.get("job_id"), "labels": back,
+            "text": f"{', '.join(back)}이(가) 다시 연결되었습니다. {RESUME_KO[task.kind]}"}
+
+
 # ── 앱 ──────────────────────────────────────────────────
 
 
@@ -220,6 +266,12 @@ def create_app(extra_paths: list[Path] | tuple = (), background: bool = True) ->
     """background=False(테스트)면 시작할 때 썸네일 작업을 돌리지 않는다."""
     state = AppState(extra_paths)
     runner = TaskRunner()
+
+    def remember_drives(_task: Task) -> None:  # 작업이 끝날 때 연결돼 있던 드라이브 → 나중에 '다시 연결됨' 알림
+        state.check_drives()
+        _task.drives_at_end = set(state.drives)
+
+    runner.on_finish = remember_drives
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
@@ -362,6 +414,7 @@ def create_app(extra_paths: list[Path] | tuple = (), background: bool = True) ->
             "task": runner.task.to_dict() if runner.task else None,
             "undo": (u.label if (u := state.undo.peek()) else None),
             "reminders": status_reminders(),  # 마지막 백업·점검이 오래된 드라이브 (Phase 6)
+            "reconnect": reconnect_hint(runner.task, runner.running, state.drives),  # 빠졌던 드라이브가 다시 보임
         }
 
     @app.post("/api/refresh")

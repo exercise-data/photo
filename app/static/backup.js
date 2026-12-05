@@ -253,7 +253,9 @@ function renderBkTask() {
       stopped_no_space: "백업 드라이브 공간이 부족해 멈췄습니다",
       storage_missing: "보관 드라이브 연결이 끊겨 멈췄습니다 (다시 연결하고 백업을 시작하면 남은 것만 복사합니다)",
       backup_missing: "백업 드라이브 연결이 끊겨 멈췄습니다 (다시 연결하고 백업을 시작하면 남은 것만 복사합니다)" }[r.status] || r.status;
-    box.innerHTML = `<h2 class="${r.status === "done" ? "ok" : "warn"}">${esc(state)} → ${esc(r.backup_label)}</h2><ul class="plain">${parts}</ul>
+    const notes = r.notes?.length ? `<div class="banner warn">지난번 백업이 끊긴 채 끝나 직전 사본을 다시 확인했습니다.<br>
+      ${r.notes.map(esc).join("<br>")}</div>` : "";
+    box.innerHTML = `<h2 class="${r.status === "done" ? "ok" : "warn"}">${esc(state)} → ${esc(r.backup_label)}</h2>${notes}<ul class="plain">${parts}</ul>
       ${r.log_path ? `<p class="hint">기록 파일: <span class="path">${esc(r.log_path)}</span></p>` : ""}${close}`;
   } else if (t.kind === "verify" && r.status === "drive_missing") {
     box.innerHTML = `<h2 class="warn">${esc(r.drive_label)} 연결이 끊겨 점검을 멈췄습니다</h2>

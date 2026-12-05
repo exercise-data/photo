@@ -57,7 +57,7 @@ def backup_dict(r: BackupReport) -> dict:
     return {
         "status": r.status, "backup_label": r.backup_label, "backup_root": str(r.backup_root),
         "copied": r.copied, "copied_bytes": sum(p.copied_bytes for p in r.parts), "free_bytes": r.free_bytes,
-        "log_path": str(r.log_path) if r.log_path else None, "excluded": r.excluded,
+        "log_path": str(r.log_path) if r.log_path else None, "excluded": r.excluded, "notes": r.notes,
         "parts": [{
             "label": p.label, "connected": p.connected, "folder": p.folder, "files": p.files, "backed_up": p.backed_up,
             "pending": p.pending_main, "pending_bytes": p.pending_bytes, "copied": p.copied, "copied_bytes": p.copied_bytes,

@@ -36,7 +36,7 @@ from app.catalog import BACKUP_DB_FILE, Session, connect
 from app.config import APP_DIR_NAME, SPACE_MARGIN_BYTES, app_data_dir
 from app.db import _connect, bump_revision, library_path, now_iso, schema_version
 from app.drives import DriveInfo, free_space, get_filesystem
-from app.importer import FAT32_MAX_FILE, MAX_SUFFIX, CopyError, copy_verified, drive_alive, sha256_file
+from app.importer import FAT32_MAX_FILE, MAX_SUFFIX, CopyError, _quarantine, copy_verified, drive_alive, sha256_file
 
 BACKUP_DB = BACKUP_DB_FILE
 BACKUP_SCHEMA_VERSION = 1
@@ -160,6 +160,7 @@ class BackupReport:
     free_bytes: int = 0
     log_path: Path | None = None
     excluded: list[str] = field(default_factory=list)  # 백업 대상이 아닌 보관 드라이브 이름
+    notes: list[str] = field(default_factory=list)  # 직전 복사본 다시 확인 결과 (지난번 백업이 끊겼을 때)
 
     @property
     def pending(self) -> int:
@@ -323,9 +324,15 @@ def run_backup(backup_name: str | None = None, dry_run: bool = False, progress=N
         root = backup.root
         bconn = open_backup_snapshot(root) if dry_run else open_backup_db(root, backup.drive_id)
         try:
+            notes: list[str] = []
+            if not dry_run:
+                if _meta(bconn, "copy_open") == "1":  # 지난번 백업이 끊긴 채 끝남 → 직전 복사본부터 확인
+                    notes = recheck_recent(session, backup, bconn)
+                with bconn:
+                    bconn.execute("INSERT OR REPLACE INTO meta VALUES ('copy_open', '1')")
             excluded: list[str] = []
             report = BackupReport(dry_run, "preview" if dry_run else "done", backup.label, root,
-                                  _plan(session, backup, bconn, excluded), free_space(root), excluded=excluded)
+                                  _plan(session, backup, bconn, excluded), free_space(root), excluded=excluded, notes=notes)
             if dry_run:
                 return report
             report.status = _copy_all(session, backup, bconn, report, progress, should_stop)
@@ -333,6 +340,8 @@ def run_backup(backup_name: str | None = None, dry_run: bool = False, progress=N
                 with bconn:
                     bconn.execute("INSERT OR REPLACE INTO meta VALUES ('last_backup_at', ?)", (now_iso(),))
                     bconn.execute("INSERT OR REPLACE INTO meta VALUES ('last_backup_status', ?)", (report.status,))
+                    if report.status in CLEAN_END:
+                        bconn.execute("INSERT OR REPLACE INTO meta VALUES ('copy_open', '0')")
                     bump_revision(bconn)
                 session.catalog.sync_backups(backup.drive_id, bconn)
             session.save_copies()
@@ -346,6 +355,43 @@ def run_backup(backup_name: str | None = None, dry_run: bool = False, progress=N
         return report
     finally:
         session.catalog.close()
+
+
+# 이렇게 끝나면 다음 백업 때 직전 복사본을 다시 확인하지 않는다 (드라이브가 끊겨 멈췄거나 프로그램이 꺼졌으면 확인)
+CLEAN_END = ("done", "interrupted", "stopped_no_space")
+RECHECK_FILES = 20
+RECHECK_BYTES = 2 * 1024**3
+
+
+def recheck_recent(session, backup: DriveInfo, bconn: sqlite3.Connection) -> list[str]:
+    """지난번 백업이 끊긴 채 끝났을 때, 마지막으로 복사한 사본 몇 개를 다시 읽어 기록과 같은지 확인한다.
+
+    다르거나 없으면 그 사본은 지우지 않고 격리하고 기록에서 뺀다 → 이번 백업에서 보관 드라이브의 정상본을 다시 복사한다.
+    """
+    rows = bconn.execute("SELECT rowid, * FROM copies ORDER BY rowid DESC LIMIT ?", (RECHECK_FILES,)).fetchall()
+    notes: list[str] = []
+    total = 0
+    for n, r in enumerate(rows):
+        if n and total + r["file_size"] > RECHECK_BYTES:
+            break
+        total += r["file_size"]
+        target = backup.root / r["backup_rel"]
+        try:
+            ok = target.is_file() and sha256_file(target) == r["sha256"]
+        except OSError:
+            ok = False
+        if ok:
+            continue
+        if not drive_alive(backup.root):
+            notes.append(f"직전 사본을 다시 확인하던 중 {backup.label} 연결이 끊겼습니다")
+            break
+        moved = _quarantine(backup.root, target) if target.exists() else None
+        with bconn:
+            bconn.execute("DELETE FROM copies WHERE rowid=?", (r["rowid"],))
+            bump_revision(bconn)
+        where = f" (손상본은 {moved.relative_to(backup.root).as_posix()}에 격리)" if moved else ""
+        notes.append(f"직전 사본 {r['backup_rel']}이(가) {'기록과 달라' if moved else '없어'} 다시 복사합니다{where}")
+    return notes
 
 
 def _copy_all(session, backup: DriveInfo, bconn, report: BackupReport, progress, should_stop) -> str:
@@ -466,6 +512,9 @@ def format_report(r: BackupReport) -> str:
             lines.append(f"  · 오류 {rel}: {why}")
     if r.excluded:
         lines.append(f"- 백업 대상 아님 (이 백업 드라이브에는 복사하지 않음): {', '.join(r.excluded)}")
+    if r.notes:
+        lines.append("- 지난번 백업이 끊겨 직전 사본을 다시 확인했습니다:")
+        lines += [f"  · {x}" for x in r.notes]
     if r.dry_run:
         lines.append(f"백업 드라이브 남은 공간 {_gb(r.free_bytes)}, 필요 {_gb(r.pending_bytes)}")
         if r.pending_bytes + SPACE_MARGIN_BYTES > r.free_bytes:

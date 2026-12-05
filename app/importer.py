@@ -12,13 +12,14 @@
     python -m app.importer --resume [--job 번호]                                       이어하기
 
 진행 알림 progress(단계, 처리한 수, 전체 수, 파일 이름, 크기, 전체 크기):
-    단계: analyze(파일 정보 읽기) / check(미리보기 중복 확인) / copy(복사)
+    단계: analyze(파일 정보 읽기) / check(미리보기 중복 확인) / recheck(이어하기 전 직전 복사본 확인) / copy(복사)
     copy 단계는 시작할 때 한 번 progress("copy", 0, 전체 수, total_bytes=전체 크기)를 보낸다.
 
 드라이브 연결이 끊길 때 (외장하드·USB 허브는 갑자기 빠질 수 있다):
 - 파일 하나만 읽지 못하면 그 파일만 '오류'로 기록하고 계속한다.
 - 원본이나 보관 드라이브 자체가 사라졌으면 그 자리에서 멈추고(source_missing / storage_missing)
   남은 파일은 '대기'로 둬서 다시 연결한 뒤 이어하기로 가져온다. 남은 파일을 '오류'로 바꾸지 않는다.
+- 이어하기를 시작할 때 직전에 복사한 파일 몇 개를 다시 읽어 확인한다 (끊기는 순간 잃은 내용이 있으면 원본에서 다시 복사).
 """
 
 from __future__ import annotations
@@ -161,6 +162,23 @@ def copy_verified(src: Path, dest: Path, root: Path, mtime: float, expected_sha:
         return sha
     finally:
         partial.unlink(missing_ok=True)
+
+
+def replace_damaged(src: Path, target: Path, root: Path, sha: str, mtime: float) -> Path | None:
+    """정상본 src를 target 옆에 복사·검증한 뒤, 손상된 target은 지우지 않고 격리하고 제자리에 둔다.
+
+    정상본 복사가 실패하면 target은 그대로 둔다 (CopyError/OSError). 격리한 위치를 돌려준다 (target이 없었으면 None).
+    """
+    staging = target.with_name(target.name + ".restoring")
+    staging.unlink(missing_ok=True)  # 지난번에 끊긴 이 프로그램의 임시 파일
+    try:
+        copy_verified(src, staging, root, mtime, expected_sha=sha)
+    except BaseException:
+        staging.unlink(missing_ok=True)
+        raise
+    moved = _quarantine(root, target) if target.exists() else None
+    os.rename(staging, target)
+    return moved
 
 
 # ── 이름 정하기 ──────────────────────────────────────────
@@ -424,9 +442,11 @@ def _execute(session: Session, jobs, job_id: int, progress, should_stop) -> Impo
     status = "done"
     set_job_status(jobs, job_id, "running")
     items = pending_items(jobs, job_id)
-    if progress:
-        progress("copy", 0, len(items), total_bytes=sum(it["size"] for it in items))
+    notes: list[str] = []
     try:
+        notes = recheck_recent(session, jobs, job_id, lib, progress)
+        if progress:
+            progress("copy", 0, len(items), total_bytes=sum(it["size"] for it in items))
         for n, it in enumerate(items, 1):
             if should_stop and should_stop():
                 status = "interrupted"
@@ -470,6 +490,7 @@ def _execute(session: Session, jobs, job_id: int, progress, should_stop) -> Impo
         set_job_status(jobs, job_id, status)
         session.save_copies()
     report = _job_report(session, jobs, job_id, status)
+    report.warnings = notes + report.warnings
     report.log_path = _write_log(root, report, jobs, job_id)
     set_job_status(jobs, job_id, status, log_path=str(report.log_path))
     return report
@@ -482,6 +503,69 @@ def _missing_drive(storage_root: Path, source_root) -> str | None:
     if not drive_alive(source_root):
         return "source_missing"
     return None
+
+
+RECHECK_FILES = 20  # 이어하기 전에 다시 확인할 직전 복사본 수
+RECHECK_BYTES = 2 * 1024**3  # 동영상이 많으면 이만큼까지만 (적어도 1개는 확인)
+
+
+def recheck_recent(session: Session, jobs, job_id: int, lib=None, progress=None) -> list[str]:
+    """이어하기 전에 이 작업에서 마지막으로 복사한 파일 몇 개를 다시 읽어 기록과 같은지 확인한다.
+
+    왜: 드라이브 연결이 끊기는 순간에는 Windows가 마지막 몇 초 동안 쓴 내용(이름 바꾸기·폴더 정보 등)을 잃을 수 있다.
+    다르거나 없으면 원본에서 다시 복사해 제자리에 둔다 (손상본은 지우지 않고 격리). 원본이 없으면 알리기만 한다.
+    lib: 현재 사용 중 보관 드라이브의 library.db (다시 복사한 파일의 썸네일 실패 표시를 지우려고).
+    돌려주는 값: 화면·기록에 보여 줄 안내 문장들 (모두 정상이면 빈 목록).
+    """
+    rows = jobs.execute(
+        "SELECT * FROM import_items WHERE job_id=? AND status='copied' AND dest_rel IS NOT NULL "
+        "ORDER BY seq DESC LIMIT ?", (job_id, RECHECK_FILES)).fetchall()
+    picked, total = [], 0
+    for it in rows:
+        if picked and total + it["size"] > RECHECK_BYTES:
+            break
+        picked.append(it)
+        total += it["size"]
+    if not picked:
+        return []
+    active = session.active_storage()
+    notes: list[str] = []
+    if progress:
+        progress("recheck", 0, len(picked), total_bytes=total)
+    for n, it in enumerate(picked, 1):
+        drive = session.connected(it["drive_id"])
+        if drive is None:
+            continue  # 그 보관 드라이브가 연결되어 있지 않음 (공간 부족으로 다음 드라이브로 넘어간 작업 등)
+        target, rel = drive.root / it["dest_rel"], it["dest_rel"]
+        try:
+            ok = target.is_file() and sha256_file(target) == it["sha256"]
+        except OSError:
+            ok = False
+        if not ok:
+            if not drive_alive(drive.root):
+                notes.append(f"직전 복사본을 다시 확인하던 중 {drive.label} 연결이 끊겼습니다. 다시 연결한 뒤 이어하기를 다시 하세요")
+                break
+            try:
+                moved = replace_damaged(Path(it["source_path"]), target, drive.root, it["sha256"], it["mtime"])
+            except (CopyError, OSError) as e:
+                notes.append(f"직전 복사본 {rel}이(가) 기록과 다릅니다. 원본을 연결하고 이어하기를 다시 하거나, "
+                             f"백업이 있으면 점검·되살리기로 고치세요 ({e})")
+            else:
+                where = f" (손상본은 {moved.relative_to(drive.root).as_posix()}에 격리)" if moved else ""
+                notes.append(f"직전 복사본 {rel}이(가) {'기록과 달라' if moved else '없어'} 원본에서 다시 복사했습니다{where}")
+                if lib is not None and active is not None and drive.drive_id == active.drive_id:
+                    with lib:  # 손상본으로 썸네일을 못 만들었으면 다시 만들게
+                        lib.execute("UPDATE files SET thumb_status='pending', thumb_error=NULL "
+                                    "WHERE rel_path=? AND thumb_status='failed'", (rel,))
+        if progress:
+            progress("recheck", n, len(picked), Path(rel).name, it["size"])
+    return notes
+
+
+def _unrecorded(lib, rel: str) -> bool:
+    """그 상대경로를 드라이브 목록(사진·사이드카)이 모르는지."""
+    return (lib.execute("SELECT 1 FROM files WHERE rel_path=?", (rel,)).fetchone() is None
+            and lib.execute("SELECT 1 FROM sidecars WHERE rel_path=?", (rel,)).fetchone() is None)
 
 
 def _import_one(session: Session, storage, lib, jobs, it, fs: str, reserved: set[str]) -> str:
@@ -503,6 +587,9 @@ def _import_one(session: Session, storage, lib, jobs, it, fs: str, reserved: set
                     return _finish(session, storage, lib, jobs, it, plan, sha, it["dest_rel"], sidecar_paths, sc_rels)
                 update_item(jobs, it["id"], status="copied", sha256=sha)
                 return "copied"
+            elif _unrecorded(lib, it["dest_rel"]):
+                # 이 프로그램이 이름까지 바꿨는데 끊기면서 내용을 잃은 복사본 → 지우지 않고 격리, 아래에서 다시 복사
+                _quarantine(root, dest)
 
     # 2) 용량 확인
     if fs in ("FAT32", "FAT") and size > FAT32_MAX_FILE:
@@ -713,7 +800,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--tz", default=DEFAULT_TIMEZONE)
     args = parser.parse_args(argv)
 
-    phase_ko = {"analyze": "파일 정보 읽는 중", "check": "중복 확인 중", "copy": "복사 중"}
+    phase_ko = {"analyze": "파일 정보 읽는 중", "check": "중복 확인 중", "recheck": "직전 복사본 다시 확인 중", "copy": "복사 중"}
 
     def progress(phase: str, done: int, total: int, name: str = "", size: int = 0, total_bytes: int = 0) -> None:
         print(f"\r{phase_ko[phase]}… {done}/{total}  {name[:40]:40}", end="", file=sys.stderr, flush=True)
