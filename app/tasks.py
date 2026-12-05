@@ -17,6 +17,7 @@ from datetime import datetime
 from pathlib import Path
 
 from app.importer import ImportAbort, ImportReport
+from app.power import keep_awake
 from app.survey import NO_MODEL, ModelSummary
 
 
@@ -126,6 +127,10 @@ class TaskRunner:
         task.status = "running"
 
     def _run(self, task: Task, work, after) -> None:
+        with keep_awake():  # 작업(마무리 포함)이 도는 동안 PC가 절전 모드로 들어가지 않게
+            self._run_body(task, work, after)
+
+    def _run_body(self, task: Task, work, after) -> None:
         def progress(phase: str, done: int, total: int, name: str = "", size: int = 0, total_bytes: int = 0) -> None:
             if phase != task.phase:
                 task.phase, task.phase_started_at, task.paused_seconds = phase, time.time(), 0.0

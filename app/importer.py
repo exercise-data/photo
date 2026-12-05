@@ -735,4 +735,8 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    from app.power import keep_awake
+
+    with keep_awake():  # 몇 시간 걸리는 작업 중 PC가 절전 모드로 들어가지 않게
+        code = main()
+    sys.exit(code)
