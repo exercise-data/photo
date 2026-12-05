@@ -87,6 +87,7 @@ PhotoArchive/
 │  ├─ tasks.py           # 뒤에서 도는 작업 하나 + 진행률·일시정지·취소
 │  ├─ settings.py        # 설정 (PC 데이터 폴더의 settings.json)
 │  ├─ power.py           # 작업 중 절전 막기 (Windows SetThreadExecutionState)
+│  ├─ redate.py          # 날짜이동 (고른 사진의 촬영일시 고치기 → 보관 드라이브 안에서 새 날짜 폴더로 이름 옮기기)
 │  └─ static/            # index.html, app.js(타임라인), screens.js(가져오기·드라이브·설정·도움말), classify.js(고르기·분류·내보내기), backup.js(백업·점검), style.css
 ├─ tools/                # exiftool.exe, ffmpeg.exe (git에 올리지 않음, 설치 안내만)
 ├─ tests/

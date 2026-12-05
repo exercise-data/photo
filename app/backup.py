@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sqlite3
 import sys
 from dataclasses import dataclass, field
@@ -141,7 +142,9 @@ class StoragePart:
     pending: list[dict] = field(default_factory=list)  # 복사할 항목 (사이드카 포함)
     pending_bytes: int = 0
     only_in_backup: list[str] = field(default_factory=list)  # 보관 드라이브에서 사라졌고 백업에만 있음
+    moves: int = 0  # 옮길 것 (보관 드라이브에서 날짜이동으로 자리만 바뀐 사진)
     copied: int = 0
+    moved: int = 0  # 백업 드라이브 안에서 새 자리로 옮긴 사진
     copied_bytes: int = 0
     errors: list[tuple[str, str]] = field(default_factory=list)
 
@@ -283,16 +286,24 @@ def _plan(session: Session, backup: DriveInfo, bconn: sqlite3.Connection | None,
             items = [{**dict(r), "kind": "main"} for r in session.catalog.conn.execute(
                 "SELECT rel_path, sha256, file_size FROM files WHERE drive_id=? ORDER BY taken_at, rel_path", (d["drive_id"],))]
         present = {it["rel_path"] for it in items}
+        # 보관 드라이브에서 자리만 옮긴 파일(날짜이동): 백업에 같은 내용이 옛 자리에 있으면 복사 대신 옮긴다
+        stray = {row["sha256"]: row for r, row in done.items() if r not in present} if storage is not None else {}
         for it in items:
             have = done.get(it["rel_path"])
             if have is not None and have["sha256"] == it["sha256"]:
                 part.backed_up += it["kind"] == "main"
+                continue
+            old = stray.pop(it["sha256"], None) if have is None else None
+            if old is not None:
+                it = {**it, "move_from": old["rel_path"], "move_backup_rel": old["backup_rel"]}
+                part.moves += it["kind"] == "main"
             else:
-                part.pending.append(it)
                 part.pending_bytes += it["file_size"] or 0
+            part.pending.append(it)
         part.files = sum(1 for it in items if it["kind"] == "main")
         if storage is not None:
-            part.only_in_backup = sorted(r for r, row in done.items() if r not in present and row["kind"] == "main")
+            part.only_in_backup = sorted(r for r, row in done.items()
+                                         if r not in present and row["kind"] == "main" and row["sha256"] in stray)
         parts.append(part)
     return parts
 
@@ -442,6 +453,8 @@ def _copy_one(session, backup: DriveInfo, bconn, part: StoragePart, it: dict, fa
     if not src.is_file():
         part.errors.append((it["rel_path"], "보관 드라이브에 파일이 없습니다 (점검 필요)"))
         return "error"
+    if it.get("move_from") and _move_in_backup(session, backup, bconn, part, it, f"{part.folder}/{it['rel_path']}", taken):
+        return "moved"
     if fat32 and size > FAT32_MAX_FILE:
         part.errors.append((it["rel_path"], "FAT32 백업 드라이브에는 4GB 넘는 파일을 저장할 수 없습니다"))
         return "error"
@@ -470,6 +483,38 @@ def _copy_one(session, backup: DriveInfo, bconn, part: StoragePart, it: dict, fa
         part.copied += 1
     part.copied_bytes += size
     return "copied"
+
+
+def _move_in_backup(session, backup: DriveInfo, bconn, part: StoragePart, it: dict, wanted: str, taken: set[str]) -> bool:
+    """백업 드라이브 안에서 옛 자리의 사본을 새 자리로 옮긴다 (지우지 않음). 옛 사본이 없거나 크기가 다르면 False → 복사."""
+    root = backup.root
+    src = root / it["move_backup_rel"]
+    try:
+        if not src.is_file() or src.stat().st_size != (it["file_size"] or 0):
+            return False
+        backup_rel = _free_backup_rel(root, wanted, taken)
+        (root / backup_rel).parent.mkdir(parents=True, exist_ok=True)
+        os.rename(src, root / backup_rel)  # 같은 드라이브 안 이름 바꾸기 (덮어쓰기 없음)
+    except (OSError, CopyError):
+        return False
+    with bconn:
+        bconn.execute("DELETE FROM copies WHERE storage_id=? AND rel_path=?", (part.drive_id, it["move_from"]))
+        bconn.execute("INSERT OR REPLACE INTO copies VALUES (?, ?, ?, ?, ?, ?, ?)",
+                      (part.drive_id, it["rel_path"], it["sha256"], it["file_size"], it["kind"], backup_rel, now_iso()))
+        bump_revision(bconn)
+    with session.catalog.conn:
+        session.catalog.conn.execute("DELETE FROM backups WHERE backup_id=? AND storage_id=? AND rel_path=?",
+                                     (backup.drive_id, part.drive_id, it["move_from"]))
+    session.catalog.add_backup(backup.drive_id, part.drive_id, it, backup_rel)
+    taken.add(backup_rel.casefold())
+    taken.discard(it["move_backup_rel"].casefold())
+    part.moved += it["kind"] == "main"
+    for p in (src.parent, src.parent.parent):  # 비게 된 옛 월·연 폴더 정리 (비어 있을 때만 지워짐)
+        try:
+            p.rmdir()
+        except OSError:
+            break
+    return True
 
 
 # ── 보고서 ──────────────────────────────────────────────
@@ -501,9 +546,13 @@ def format_report(r: BackupReport) -> str:
             lines.append(head)
             continue
         if r.dry_run:
-            head += f", 새로 복사할 것 {p.pending_main}개 ({_gb(p.pending_bytes)}, 사이드카 포함)"
+            head += f", 새로 복사할 것 {p.pending_main - p.moves}개 ({_gb(p.pending_bytes)}, 사이드카 포함)"
+            if p.moves:
+                head += f", 날짜이동으로 자리만 옮길 것 {p.moves}개"
         else:
             head += f", 이번에 복사 {p.copied}개 ({_gb(p.copied_bytes)})"
+            if p.moved:
+                head += f", 날짜이동에 맞춰 자리 옮김 {p.moved}개"
         lines.append(head + f"  → 폴더: {p.folder}")
         if p.only_in_backup:
             lines.append(f"  · 보관 드라이브에는 없고 백업에만 있음 {len(p.only_in_backup)}개 (지우지 않고 그대로 둠)")

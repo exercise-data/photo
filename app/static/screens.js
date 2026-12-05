@@ -6,11 +6,11 @@
 const VIEWS = ["timeline", "import", "drives", "backup", "classes", "settings", "help"];
 const TASK_MS = 700;  // 작업 진행 중 진행률 확인 주기
 const KIND_KO = { survey: "기종 조사", preview: "미리보기", import: "가져오기", resume: "이어하기", export: "내보내기",
-  backup: "백업", verify: "점검", restore: "되살리기" };
-// 가져오기 화면이 보여 줄 작업 (내보내기는 classify.js, 백업·점검·되살리기는 backup.js가)
-const importTask = (t) => (t && !["export", "backup", "verify", "restore"].includes(t.kind) ? t : null);
+  backup: "백업", verify: "점검", restore: "되살리기", redate: "날짜이동" };
+// 가져오기 화면이 보여 줄 작업 (내보내기·날짜이동은 classify.js, 백업·점검·되살리기는 backup.js가)
+const importTask = (t) => (t && !["export", "backup", "verify", "restore", "redate"].includes(t.kind) ? t : null);
 const PHASE_KO = { analyze: "파일 정보 읽는 중", check: "중복 확인 중", recheck: "직전 복사본 다시 확인 중", copy: "복사 중",
-  backup: "백업 복사 중", verify: "파일 다시 읽는 중", restore: "되살리는 중" };
+  backup: "백업 복사 중", verify: "파일 다시 읽는 중", restore: "되살리는 중", redate: "날짜 옮기는 중" };
 const ROLE_KO = { storage: "보관", backup: "백업" };
 const TOOL_INFO = {
   exiftool: ["ExifTool", "사진·동영상의 촬영일시·기종을 읽습니다 (꼭 필요)", "winget install --id OliverBetz.ExifTool --exact"],
@@ -886,7 +886,11 @@ function buildHelp() {
         타임라인에서 여러 장을 고른 뒤 아래 막대의 [개인용 ▾]/[업무용 ▾] 목록에서 체크하고 [적용]을 누릅니다. 분류는 표시일 뿐이라 파일과 폴더는 바뀌지 않습니다.</li>
       <li>잘못 바꾸면 위쪽 <b>↶ 되돌리기</b>(Ctrl+Z)로 취소합니다.</li>
       <li><b>내보내기</b>는 고른 사진을 다른 폴더(예: 강의 자료 폴더)로 <b>복사</b>합니다. 보관 드라이브의 사진은 그대로이고,
-        받는 폴더의 기존 파일은 덮어쓰지 않습니다. 보관·백업 드라이브 안이나 원본 폴더로는 내보낼 수 없습니다.</li></ul></div>
+        받는 폴더의 기존 파일은 덮어쓰지 않습니다. 보관·백업 드라이브 안이나 원본 폴더로는 내보낼 수 없습니다.</li>
+      <li><b>날짜이동</b>으로 날짜가 틀린 사진을 고칩니다. 고른 뒤 아래 막대의 [날짜이동…]에서 <b>시간 옮기기</b>(카메라 시계가 틀렸을 때, 순서·간격 유지),
+        <b>날짜 지정</b>(시각은 그대로 날짜만), <b>날짜 미확인으로</b>, <b>처음 날짜로</b> 중 하나를 고르고, 미리보기를 확인한 뒤 실행합니다.
+        보관 드라이브 안에서 새 날짜 폴더·이름으로 옮겨지고(파일 내용·원본은 그대로), 백업 사본은 다음 백업 때 함께 옮겨집니다.
+        사진이 있는 보관 드라이브가 연결되어 있어야 하며, ↶ 되돌리기로 취소할 수 있습니다.</li></ul></div>
     <div class="card"><h2>백업과 점검</h2><ul>
       <li>보관 드라이브와 <b>다른</b> 외장하드를 <a href="#/drives">드라이브</a> 화면에서 <b>백업용</b>으로 등록합니다.
         보관 드라이브 이상 용량이 좋고, 평소에는 빼서 따로 보관합니다.</li>

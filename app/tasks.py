@@ -22,7 +22,7 @@ from app.survey import NO_MODEL, ModelSummary
 
 
 # 파일과 파일 사이에서만 멈추는 단계 (should_stop으로 확인). 그 밖의 단계는 진행 알림 때 바로 멈춘다
-SAFE_STOP_PHASES = ("copy", "backup", "verify", "restore")
+SAFE_STOP_PHASES = ("copy", "backup", "verify", "restore", "redate")
 
 
 def _abort_errors() -> tuple[type[Exception], ...]:
@@ -47,7 +47,7 @@ class Task:
     kind: str  # survey / preview / import / resume / export / backup / verify / restore
     params: dict
     status: str = "running"  # running / paused / done / error / cancelled
-    phase: str | None = None  # analyze / check / recheck / copy / backup / verify / restore
+    phase: str | None = None  # analyze / check / recheck / copy / backup / verify / restore / redate
     done: int = 0
     total: int = 0
     current: str = ""

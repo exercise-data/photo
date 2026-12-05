@@ -81,6 +81,14 @@ CREATE TABLE IF NOT EXISTS sidecars (
     sha256        TEXT NOT NULL,
     file_size     INTEGER NOT NULL
 );
+-- 날짜이동(app/redate.py) 중인 파일: 옮기기 전에 적고 다 끝나면 지운다. 끊겨 남아 있으면 다음 날짜이동 때 정리
+CREATE TABLE IF NOT EXISTS moves (
+    id      INTEGER PRIMARY KEY,
+    file_id INTEGER NOT NULL,
+    pairs   TEXT NOT NULL,      -- [[옛 경로, 새 경로], ...] (본 파일 먼저, 사이드카)
+    state   TEXT NOT NULL,      -- 새 날짜 기록 (JSON)
+    at      TEXT NOT NULL
+);
 """
 
 FILE_COLUMNS = (
@@ -99,7 +107,10 @@ LIBRARY_ADDED_COLUMNS = {
     "files": [("thumb_error", "TEXT"),
               # 분류 (PRD F12): 상위 분류, 하위 분류 id 목록(",id1,id2,"), 마지막으로 바꾼 시각(동기화 때 새것 판단)
               ("category", "TEXT NOT NULL DEFAULT 'personal'"), ("tags", "TEXT NOT NULL DEFAULT ''"),
-              ("class_at", "TEXT NOT NULL DEFAULT ''")],
+              ("class_at", "TEXT NOT NULL DEFAULT ''"),
+              # 날짜이동 (2026-12-05): 직접 고치기 전 처음 날짜. 고친 적 없으면 비어 있음
+              ("orig_taken_at", "TEXT"), ("orig_taken_at_utc", "TEXT"), ("orig_date_source", "TEXT"),
+              ("orig_date_notes", "TEXT")],
 }
 
 

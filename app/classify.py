@@ -229,10 +229,11 @@ def describe(action: str, n: int, category: str | None = None, tag: dict | None 
 @dataclass
 class UndoEntry:
     label: str
-    kind: str                      # files / tag
+    kind: str                      # files / tag / dates
     files: list[tuple[str, str, str]] = field(default_factory=list)  # (sha, 원래 category, 원래 tags)
     tag_before: dict | None = None  # 하위 분류를 바꾸기 전 모습 (새로 만든 것이면 None)
     tag_id: str | None = None
+    dates: list = field(default_factory=list)  # 날짜이동: app.redate.Target 목록 (되돌릴 때 old ↔ new)
 
 
 class UndoStack:

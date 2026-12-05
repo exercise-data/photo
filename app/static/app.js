@@ -15,7 +15,7 @@ const POLL_MS = 4000;    // 드라이브 연결·썸네일 진행 확인 주기
 const WEEK = ["일", "월", "화", "수", "목", "금", "토"];
 const SOURCE_KO = {
   exif: "사진 정보(EXIF)", video_meta: "동영상 정보", filename: "파일 이름",
-  mtime: "파일 수정일(추정)", unknown: "알 수 없음",
+  mtime: "파일 수정일(추정)", unknown: "알 수 없음", manual: "직접 수정",
 };
 
 const $ = (id) => document.getElementById(id);

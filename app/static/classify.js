@@ -101,6 +101,16 @@ async function doUndo() {
   if (!C.undo) return;
   const r = await post("/api/undo");
   setUndo(r.undo);
+  if (r.task) {  // 날짜이동 되돌리기: 파일을 제자리로 옮기는 작업이 끝날 때까지
+    const t = await waitTaskModal(r.task.id, "날짜이동을 되돌리는 중…");
+    if (t && t.status === "done" && t.result && !t.result.errors.length) closeModal();
+    else await redateDone(t);
+    await refreshUndo();
+    if (!$("lightbox").hidden) return;
+    await loadDays(true, false);
+    toast(`되돌렸습니다: ${r.undone}`);
+    return;
+  }
   toast(`되돌렸습니다: ${r.undone}`);
   await loadClasses().catch(() => {});
   await afterClassChange();
@@ -560,6 +570,186 @@ function exportResult(t) {
     <div class="actions"><button data-act="modal-close" autofocus>닫기</button></div>`);
 }
 
+// ── 날짜이동 (고른 사진의 촬영일시 고치기) ──────────────────────
+// 보관 드라이브 안에서 새 날짜 폴더·이름으로 옮긴다(내용 그대로). 실행 전에 미리 보여 주고, 되돌리기로 취소할 수 있다.
+
+const RD = { sel: null, n: 0, mode: "shift", shift: { years: 0, months: 0, days: 0, hours: 0, minutes: 0 },
+  day: "", pv: null, token: 0, timer: null, running: false };
+const RD_MODES = [
+  ["shift", "시간 옮기기", "카메라 시계가 틀렸을 때. 고른 사진끼리의 순서와 간격은 그대로입니다. 앞당기려면 숫자 앞에 -를 붙입니다."],
+  ["set", "날짜 지정", "고른 사진을 모두 이 날짜로 옮깁니다. 각 사진의 시각(시분초)은 그대로 두어 순서가 유지됩니다."],
+  ["unknown", "날짜 미확인으로", "날짜가 확실히 틀린 사진을 '_미확인날짜' 폴더로 옮깁니다. 나중에 날짜를 지정할 수 있습니다."],
+  ["original", "처음 날짜로", "직접 고치기 전, 처음 사진 정보에서 읽은 날짜로 되돌립니다."],
+];
+const RD_UNITS = [["years", "년"], ["months", "개월"], ["days", "일"], ["hours", "시간"], ["minutes", "분"]];
+
+function openRedate() {
+  RD.sel = selPayload();
+  RD.n = C.sel.size;
+  RD.pv = null;
+  renderRedate();
+  redatePreview();
+}
+
+function rdBody() {
+  return { sel: RD.sel, mode: RD.mode, shift: RD.mode === "shift" ? RD.shift : null, day: RD.mode === "set" ? RD.day : null };
+}
+
+function renderRedate() {
+  const modes = RD_MODES.map(([k, label]) => `<label class="pick"><input type="radio" name="rd-mode" value="${k}"
+    ${RD.mode === k ? "checked" : ""}> ${label}</label>`).join("");
+  const hint = RD_MODES.find((m) => m[0] === RD.mode)[2];
+  let inputs = "";
+  if (RD.mode === "shift") {
+    inputs = `<div class="rd-shift">${RD_UNITS.map(([k, u]) => `<label><input type="number" data-unit="${k}" value="${RD.shift[k] || ""}"
+      placeholder="0" step="1"> ${u}</label>`).join("")}</div>`;
+  } else if (RD.mode === "set") {
+    inputs = `<div class="row"><input id="rd-day" type="date" value="${esc(RD.day)}" min="1900-01-01"></div>`;
+  }
+  openModal(`<h2>날짜이동 <small>${fmtNum(RD.n)}개 고름</small></h2>
+    <div class="rd-modes">${modes}</div>
+    <p class="hint">${hint}</p>
+    ${inputs}
+    <div id="rd-pv" class="rd-pv"></div>
+    <p class="hint small">보관 드라이브 안에서 새 날짜 폴더·이름으로 파일을 옮깁니다. 파일 내용과 원본 드라이브는 그대로이고,
+      백업 사본은 다음 백업 때 함께 옮겨집니다. 실행한 뒤에도 위쪽 <b>↶ 되돌리기</b>로 취소할 수 있습니다.</p>
+    <div class="actions"><button class="primary" data-act="rd-run" disabled>날짜이동 실행</button>
+      <button data-act="modal-close">취소</button></div>`, { "rd-run": redateRun }, "redate");
+  const box = $("modal").querySelector(".modal-box");
+  box.onchange = (e) => {
+    if (e.target.name === "rd-mode") { RD.mode = e.target.value; renderRedate(); redatePreview(); }
+  };
+  box.oninput = (e) => {
+    const t = e.target;
+    if (t.dataset.unit) RD.shift[t.dataset.unit] = parseInt(t.value, 10) || 0;
+    else if (t.id === "rd-day") RD.day = t.value;
+    else return;
+    clearTimeout(RD.timer);
+    RD.timer = setTimeout(redatePreview, 300);
+  };
+  showRedatePreview();
+  (box.querySelector("[data-unit], #rd-day") || box.querySelector("[data-act=rd-run]")).focus();
+}
+
+async function redatePreview() {
+  const token = ++RD.token;
+  RD.pv = null;
+  if ((RD.mode === "shift" && !RD_UNITS.some(([k]) => RD.shift[k])) || (RD.mode === "set" && !RD.day)) {
+    showRedatePreview(RD.mode === "set" ? "날짜를 고르세요." : "옮길 시간을 넣으세요.");
+    return;
+  }
+  showRedatePreview("확인 중…");
+  try {
+    const pv = await post("/api/redate/preview", rdBody());
+    if (token !== RD.token) return;
+    RD.pv = pv;
+    showRedatePreview();
+  } catch (e) {
+    if (token === RD.token) showRedatePreview(e.message, true);
+  }
+}
+
+const rdDay = (s) => s || "날짜 미확인";
+const rdRange = (r) => (!r ? "" : r[0] === r[1] ? rdDay(r[0]) : `${rdDay(r[0])} ~ ${rdDay(r[1])}`);
+
+function showRedatePreview(msg, bad) {
+  const box = $("rd-pv"), btn = $("modal").querySelector('[data-act="rd-run"]');
+  if (!box) return;
+  const p = RD.pv;
+  btn.disabled = !(p && p.changes && !p.bad_range) || RD.running;
+  if (!p) { box.innerHTML = msg ? `<div class="verdict ${bad ? "bad" : ""}">${esc(msg)}</div>` : ""; return; }
+  const lines = [];
+  if (p.bad_range) lines.push(`<div class="verdict bad">${fmtNum(p.bad_range)}개가 1900년 이전이나 미래 날짜가 됩니다. 값을 다시 확인해 주세요.</div>`);
+  if (p.changes) {
+    const to = p.to_range ? rdRange(p.to_range) : "";
+    const unk = p.to_unknown ? `${to ? " · " : ""}날짜 미확인 ${fmtNum(p.to_unknown)}개` : "";
+    lines.push(`<div class="verdict ok"><b>${fmtNum(p.changes)}개</b>가 바뀝니다${p.from_range ? `: ${esc(rdRange(p.from_range))}` : ""}
+      → ${esc(to)}${esc(unk)}</div>`);
+    lines.push(`<table class="rd-ex"><tbody>${p.examples.map((x) => `<tr><td class="path">${esc(x.name)}</td>
+      <td>${esc(rdDay(x.from))}</td><td>→</td><td><b>${esc(rdDay(x.to))}</b></td></tr>`).join("")}
+      ${p.changes > p.examples.length ? `<tr><td colspan="4" class="muted">… 외 ${fmtNum(p.changes - p.examples.length)}개</td></tr>` : ""}</tbody></table>`);
+  } else if (!p.bad_range) {
+    lines.push(`<div class="verdict">바뀌는 사진이 없습니다.</div>`);
+  }
+  const notes = [];
+  if (p.unchanged) notes.push(`이미 그 날짜 ${fmtNum(p.unchanged)}개`);
+  if (p.skipped_unknown) notes.push(`날짜 미확인이라 옮길 기준이 없는 사진 ${fmtNum(p.skipped_unknown)}개는 건너뜀 ('날짜 지정'을 쓰세요)`);
+  if (p.skipped_original) notes.push(`직접 고친 적이 없는 사진 ${fmtNum(p.skipped_original)}개는 그대로`);
+  if (notes.length) lines.push(`<div class="hint">${notes.map(esc).join(" · ")}</div>`);
+  const off = Object.entries(p.offline || {}).map(([k, v]) => `${esc(k)} ${fmtNum(v)}개`).join(", ");
+  if (off) lines.push(`<div class="verdict warn">드라이브 연결 필요 — 이번에는 건너뜀: ${off}</div>`);
+  box.innerHTML = lines.join("");
+}
+
+async function redateRun(btn) {
+  btn.disabled = true;
+  RD.running = true;
+  try {
+    let t;
+    try {
+      t = await post("/api/tasks/redate", rdBody());
+    } catch (e) {
+      RD.running = false;
+      showRedatePreview();
+      throw e;
+    }
+    const done = await waitTaskModal(t.id, "날짜를 옮기는 중…");
+    redateDone(done);
+  } finally {
+    RD.running = false;
+  }
+}
+
+// 작업이 끝날 때까지 대화 상자에 진행률을 보여 준다 (날짜이동·되돌리기). 끝난 작업을 돌려준다.
+async function waitTaskModal(id, title) {
+  let shown = false;
+  for (;;) {
+    const t = (await getJSON("/api/task")).task;
+    if (!t || t.id !== id) return null;
+    if (t.status !== "running" && t.status !== "paused") return t;
+    const pct = t.total ? Math.round((t.done / t.total) * 100) : 0;
+    if (!shown) {
+      openModal(`<h2>${esc(title)}</h2><div class="bar big"><div style="width:${pct}%"></div></div>
+        <div class="pg-nums"></div><div class="pg-current path"></div>
+        <div class="actions"><button data-act="rd-stop">멈추기</button></div>`, { "rd-stop": () => post("/api/task/cancel") }, "redate");
+      shown = true;
+    }
+    const box = $("modal").querySelector(".modal-box");
+    if (box) {
+      box.querySelector(".bar > div").style.width = pct + "%";
+      box.querySelector(".pg-nums").textContent = `${fmtNum(t.done)} / ${fmtNum(t.total)}개`;
+      box.querySelector(".pg-current").textContent = t.current || "";
+    }
+    await sleep(TASK_MS / 2);
+  }
+}
+
+async function redateDone(t) {
+  const r = t && t.result;
+  if (!t || t.status === "error" || !r) {
+    openModal(`<h2>날짜이동을 하지 못했습니다</h2><div class="verdict bad">${esc((t && t.error) || "취소됨")}</div>
+      <div class="actions"><button data-act="modal-close">닫기</button></div>`);
+  } else if (r.errors.length || r.stopped) {
+    const errs = r.errors.map((e) => `<li>${esc(e.name)} — ${esc(e.why)}</li>`).join("");
+    openModal(`<h2 class="warn">${r.stopped ? "날짜이동을 멈췄습니다" : "일부를 옮기지 못했습니다"}</h2>
+      <div class="stats"><div class="stat ok"><b>${fmtNum(r.moved + r.updated)}</b><small>바꿈</small></div>
+        <div class="stat warn"><b>${fmtNum(r.files - r.moved - r.updated)}</b><small>못 바꿈</small></div></div>
+      ${errs ? `<ul class="plain small">${errs}</ul>` : ""}
+      <p class="hint">바꾼 것은 위쪽 ↶ 되돌리기로 취소할 수 있습니다.</p>
+      <div class="actions"><button data-act="modal-close" autofocus>닫기</button></div>`);
+  } else {
+    closeModal();
+    toastUndo(`${r.label}${r.recovered ? ` · 지난번에 끊긴 날짜이동 ${fmtNum(r.recovered)}개도 정리했습니다` : ""}`);
+  }
+  clearSel();
+  await refreshUndo();
+  await loadDays(true, false);
+}
+
+async function refreshUndo() {
+  try { setUndo((await getJSON("/api/undo")).undo); } catch (e) { /* 다음 상태 확인 때 맞춰짐 */ }
+}
+
 // ── 분류 관리 화면 (#/classes) ─────────────────────────────
 
 const CM = { renaming: null };
@@ -660,13 +850,14 @@ function initClassify() {
   buildClasses();
   bindActs($("modal"), MH);
   bindActs($("menu"), MENU);
-  $("modal").addEventListener("mousedown", (e) => { if (e.target.id === "modal" && !C.exportTask) closeModal(); });
+  $("modal").addEventListener("mousedown", (e) => { if (e.target.id === "modal" && !C.exportTask && !RD.running) closeModal(); });
   document.addEventListener("mousedown", (e) => {
     if (!$("menu").hidden && !e.target.closest("#menu") && !e.target.closest("[data-menu]")) hideMenu();
   });
   bindActs($("selbar"), {
     "sb-cat": (b) => openClassPanel(b, b.dataset.cat),
     "sb-export": () => openExport(),
+    "sb-redate": () => openRedate(),
     "sb-all": () => selectAll(),
     "sb-clear": () => clearSel(),
   });
@@ -680,7 +871,7 @@ function initClassify() {
   });
   document.addEventListener("keydown", (e) => {
     const typing = e.target instanceof Element && e.target.closest("input, textarea, select");
-    if (!$("modal").hidden) { if (e.key === "Escape" && !C.exportTask) closeModal(); return; }
+    if (!$("modal").hidden) { if (e.key === "Escape" && !C.exportTask && !RD.running) closeModal(); return; }
     if (!$("menu").hidden && e.key === "Escape") { hideMenu(); return; }
     if (typing) return;
     if ((e.ctrlKey || e.metaKey) && (e.key === "z" || e.key === "Z" || e.key === "ㅋ")) {

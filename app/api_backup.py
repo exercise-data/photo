@@ -61,6 +61,7 @@ def backup_dict(r: BackupReport) -> dict:
         "parts": [{
             "label": p.label, "connected": p.connected, "folder": p.folder, "files": p.files, "backed_up": p.backed_up,
             "pending": p.pending_main, "pending_bytes": p.pending_bytes, "copied": p.copied, "copied_bytes": p.copied_bytes,
+            "moves": p.moves, "moved": p.moved,
             "only_in_backup": p.only_in_backup[:LIST_LIMIT], "only_in_backup_count": len(p.only_in_backup),
             "errors": [{"path": a, "why": b} for a, b in p.errors[:LIST_LIMIT]], "error_count": len(p.errors),
         } for p in r.parts],

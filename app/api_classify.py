@@ -39,6 +39,8 @@ from app.export import collect, forbidden_reason, source_roots
 from app.export import run as export_run
 from app.importer import ImportAbort
 from app.listing import ListFilter, count, page
+from app.redate import RedateError, Shift, Target, describe as redate_describe, make_plan, plan_dict
+from app.redate import apply as redate_apply
 from app.tasks import TaskBusy
 
 if TYPE_CHECKING:
@@ -85,6 +87,21 @@ class TagIn(BaseModel):
 
 class NameIn(BaseModel):
     name: str
+
+
+class ShiftIn(BaseModel):
+    years: int = Field(0, ge=-200, le=200)
+    months: int = Field(0, ge=-2400, le=2400)
+    days: int = Field(0, ge=-100_000, le=100_000)
+    hours: int = Field(0, ge=-1_000_000, le=1_000_000)
+    minutes: int = Field(0, ge=-10_000_000, le=10_000_000)
+
+
+class RedateIn(BaseModel):
+    sel: SelIn
+    mode: str             # shift / set / unknown / original
+    shift: ShiftIn | None = None
+    day: str | None = None  # set: YYYY-MM-DD
 
 
 class ExportIn(BaseModel):
@@ -314,6 +331,11 @@ def add_classify_routes(app: FastAPI, state: AppState, runner: TaskRunner) -> No
             entry = state.undo.peek()
             if entry is None:
                 raise HTTPException(404, "되돌릴 분류 변경이 없습니다")
+            if entry.kind == "dates":  # 파일을 옮기는 일이라 뒤에서 도는 작업으로
+                back = [Target(t.drive_id, t.sha, t.name, t.new, t.old, prefer=t.rel_before) for t in entry.dates]
+                task = start_redate(back, f"되돌리기: {entry.label}", None)
+                state.undo.pop()
+                return {"undone": entry.label, "pending": [], "task": task, **undo_info()}
             cat = open_catalog()
             try:
                 pending: list[str] = []
@@ -334,6 +356,61 @@ def add_classify_routes(app: FastAPI, state: AppState, runner: TaskRunner) -> No
             finally:
                 cat.close()
         return {"undone": entry.label, "pending": pending, **undo_info()}
+
+    # ── 날짜이동 ──
+
+    def redate_plan(body: RedateIn):
+        shas = resolve(body.sel)
+        shift = Shift(**body.shift.model_dump()) if body.shift else None
+        conn = read_catalog()
+        try:
+            return make_plan(conn, state.drives, shas, body.mode, shift, body.day), shift
+        except RedateError as e:
+            raise HTTPException(400, str(e)) from e
+        finally:
+            conn.close()
+
+    def start_redate(targets: list[Target], label: str, undo_label: str | None) -> dict:
+        """targets대로 옮기는 작업을 시작한다. undo_label이 있으면 끝난 뒤 되돌리기 기록을 남긴다."""
+
+        def work(task, progress, should_stop):
+            with state.lock:  # 가져오기·다시 맞추기와 겹치지 않게
+                cat = open_catalog()
+                try:
+                    res = redate_apply(targets, state.drives, cat, progress, should_stop)
+                finally:
+                    cat.close()
+            if undo_label and res.done:
+                done_label = undo_label if len(res.done) == len(targets) else f"{undo_label} — 바뀐 것 {len(res.done):,}개"
+                state.undo.push(UndoEntry(done_label, "dates", dates=res.done))
+            state.save_copies_later()
+            return {"label": label, "moved": res.moved, "updated": res.updated, "stopped": res.stopped,
+                    "recovered": res.recovered, "errors": [{"name": n, "why": w} for n, w in res.errors],
+                    "files": len(targets)}
+
+        def after(_task, _status):
+            state.refresh()
+            state.start_thumbnails()
+
+        try:
+            return runner.start("redate", {"label": label, "files": len(targets)}, work, after).to_dict()
+        except TaskBusy as e:
+            raise HTTPException(409, str(e)) from e
+
+    @app.post("/api/redate/preview")
+    def redate_preview(body: RedateIn):
+        plan, _ = redate_plan(body)
+        return plan_dict(plan)
+
+    @app.post("/api/tasks/redate")
+    def redate_start(body: RedateIn):
+        plan, shift = redate_plan(body)
+        if plan.bad_range:
+            raise HTTPException(400, f"{plan.bad_range:,}개가 1900년 이전이나 미래 날짜가 됩니다. 값을 다시 확인해 주세요")
+        if not plan.targets:
+            raise HTTPException(400, "바뀌는 사진이 없습니다")
+        label = redate_describe(body.mode, len(plan.targets), shift, body.day)
+        return start_redate(plan.targets, label, label)
 
     # ── 내보내기 ──
 

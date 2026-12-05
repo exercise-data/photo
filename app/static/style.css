@@ -23,6 +23,8 @@
   --work-line: #a7c3ef;
   --export: #d9771c;      /* 내보내기 (주황) */
   --export-soft: #fdf0e3;
+  --redate: #0f857a;      /* 날짜이동 (청록) */
+  --redate-soft: #e3f4f2;
   --ok: #1f9a55;
   --ok-soft: #e6f6ec;
   --warn: #a8640b;
@@ -79,6 +81,8 @@ code { background: var(--panel-2); padding: 1px 5px; border-radius: 4px; font-si
 .cat-work:hover { border-color: var(--work); background: #d8e6fb; }
 .act-export { color: var(--export); border-color: #f1c48f; background: var(--export-soft); font-weight: 600; }
 .act-export:hover { border-color: var(--export); background: #fbe3c8; }
+.act-redate { color: var(--redate); border-color: #9fd3cd; background: var(--redate-soft); font-weight: 600; }
+.act-redate:hover { border-color: var(--redate); background: #cdebe7; }
 
 /* ── 상단 막대 ── */
 #topbar { display: flex; align-items: center; gap: 16px; padding: 8px 14px; background: var(--panel);
@@ -406,3 +410,15 @@ body:not([data-view="timeline"]):not([data-view="classes"]) .undo { display: non
 .cp-note { font-size: 12.5px; color: var(--muted); margin: 8px 2px 0; line-height: 1.5; }
 .cp-note.warn { color: var(--warn); }
 .menu .actions { margin-top: 10px; }
+
+/* 날짜이동 대화 상자 */
+.modal-box.redate h2 { color: var(--redate); }
+.modal-box.redate button.primary { background: var(--redate); border-color: var(--redate); }
+.modal-box.redate button.primary:hover:not(:disabled) { background: #0b6b62; }
+.modal-box.redate .bar > div { background: var(--redate); }
+.rd-modes { display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 6px 0 2px; }
+.rd-shift { display: flex; flex-wrap: wrap; gap: 6px 12px; margin: 6px 0; }
+.rd-shift input { width: 64px; text-align: right; }
+.rd-pv { min-height: 40px; margin: 8px 0; }
+.rd-ex { border-collapse: collapse; font-size: 12px; margin: 6px 0; }
+.rd-ex td { padding: 2px 8px 2px 0; white-space: nowrap; }
